@@ -17,23 +17,46 @@ export function Empty({ icon: Icon, title, children }) {
   return <div className="empty"><Icon size={32}/><h3>{title}</h3>{children && <div className="empty-body">{children}</div>}</div>;
 }
 
-// 앵커 아래에 포털로 띄우는 메뉴. 위치는 DOM 속성으로만 지정한다.
+// 앵커에 연결된 포털 메뉴. 공간이 부족하면 위로 열고 보이는 뷰포트 안에 유지한다.
 // Escape는 window 캡처 단계에서 처리해 열려 있는 Modal보다 먼저 이 메뉴만 닫는다.
 export function Popover({ anchorRef, open, onClose, align = 'end', label, children }) {
   const panel = useRef(null);
   useLayoutEffect(() => {
     if (!open || !anchorRef.current || !panel.current) return undefined;
+    const viewport = window.visualViewport;
     const place = () => {
       const rect = anchorRef.current.getBoundingClientRect();
       const el = panel.current;
-      el.style.top = `${Math.round(rect.bottom + 6)}px`;
-      el.style.left = align === 'end' ? 'auto' : `${Math.round(rect.left)}px`;
-      el.style.right = align === 'end' ? `${Math.round(window.innerWidth - rect.right)}px` : 'auto';
+      const gap = 6, margin = 8;
+      const left = (viewport?.offsetLeft ?? 0) + margin;
+      const top = (viewport?.offsetTop ?? 0) + margin;
+      const right = left + (viewport?.width ?? document.documentElement.clientWidth) - margin * 2;
+      const bottom = top + (viewport?.height ?? window.innerHeight) - margin * 2;
+      el.style.minWidth = `min(200px, ${right - left}px)`;
+      el.style.maxWidth = `${right - left}px`;
+      el.style.maxHeight = `${bottom - top}px`;
+      const below = Math.max(0, bottom - rect.bottom - gap);
+      const above = Math.max(0, rect.top - gap - top);
+      const openAbove = el.getBoundingClientRect().height > below && above > below;
+      el.style.maxHeight = `${Math.min(bottom - top, openAbove ? above : below)}px`;
+      const size = el.getBoundingClientRect();
+      const x = align === 'end' ? rect.right - size.width : rect.left;
+      const y = openAbove ? rect.top - gap - size.height : rect.bottom + gap;
+      el.style.top = `${Math.max(top, Math.min(y, bottom - size.height))}px`;
+      el.style.left = `${Math.max(left, Math.min(x, right - size.width))}px`;
+      el.style.right = 'auto';
     };
     place();
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+    viewport?.addEventListener('resize', place);
+    viewport?.addEventListener('scroll', place);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+      viewport?.removeEventListener('resize', place);
+      viewport?.removeEventListener('scroll', place);
+    };
   }, [open, anchorRef, align]);
   useEffect(() => {
     if (!open) return undefined;
