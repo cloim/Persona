@@ -38,15 +38,15 @@ export default function DriveImport({ onImport, blocked, notify, onBusyChange })
       <h3>Drive에서 불러오기</h3>
       <Button icon={RefreshCw} busy={busy === 'list'} disabled={!!busy} onClick={() => list()}>{searched ? '목록 새로고침' : '저장한 프로젝트 찾기'}</Button>
     </div>
-    <p className="card-note">이 앱으로 저장한 학습 패키지를 새 프로젝트 사본으로 가져와요 · 현재 프로젝트는 그대로 보관해요</p>
+    <p className="card-note">Persona Studio 폴더의 모든 하위 경로에서 dataset.zip을 찾아 새 프로젝트 사본으로 가져와요 · 현재 프로젝트는 그대로 보관해요</p>
     {error && <div className="notice warning" role="alert">{error}</div>}
     {files.length > 0 && <>
       <Field label="Drive에 저장된 프로젝트">
-        <SelectControl value={selected} disabled={!!busy} onChange={e => setSelected(e.target.value)}>{files.map(file => <option value={file.id} key={file.id}>{file.name}</option>)}</SelectControl>
+        <SelectControl value={selected} disabled={!!busy} onChange={e => setSelected(e.target.value)}>{files.map(file => <option value={file.id} key={file.id}>{file.path}</option>)}</SelectControl>
       </Field>
       <p className="card-note">저장 시각 {new Date(files.find(f => f.id === selected)?.createdTime).toLocaleString('ko-KR')}</p>
     </>}
-    {searched && !files.length && <div className="notice">이 Google 계정에서 저장한 프로젝트가 아직 없어요 · 프로젝트를 저장한 계정으로 로그인했는지 확인해 주세요</div>}
+    {searched && !files.length && <div className="notice">Persona Studio 폴더와 하위 경로에서 dataset.zip을 찾지 못했어요 · 직접 넣은 파일이 보이지 않으면 설정에서 Google에 다시 연결해 읽기 권한을 허용해 주세요</div>}
     {busy === 'list' && <p className="card-note" role="status">저장된 프로젝트 목록을 확인하고 있어요</p>}
     {progress && <div className="progress-block" role="status"><span>{progress.label} · {progress.percent}%</span><div className="progress-track"><i style={{ width: `${progress.percent}%` }}/></div></div>}
     <div className="inline-actions">

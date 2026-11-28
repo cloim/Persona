@@ -5,8 +5,9 @@ import { OAuth2Client } from 'google-auth-library';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { listDriveProjects, getDriveProjectArchive } from './drive-projects.mjs';
 
-export const GOOGLE_SCOPES = ['openid','email','profile','https://www.googleapis.com/auth/drive.file'];
+export const GOOGLE_SCOPES = ['openid','email','profile','https://www.googleapis.com/auth/drive.file','https://www.googleapis.com/auth/drive.readonly'];
 export function safeDriveName(value) { return String(value || 'character').replace(/[\u0000-\u001f/\\]/g,'_').slice(0,100).trim() || 'character'; }
 export function validChunkRange(value,total,offset,length) {
   const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(value||'');
@@ -64,23 +65,18 @@ export function googleRouter({ origins, clientId, clientSecret, sessionSecret = 
   router.post('/logout',requireUser,async(req,res)=>{req.session.destroy(()=>{res.clearCookie('persona.google',{path:'/',sameSite:'lax',secure:req.secure});res.clearCookie('personas.google',{path:'/',sameSite:'lax',secure:req.secure});res.json({ok:true});});});
   router.get('/packages',requireUser,async(req,res)=>{
     try{
-      if(req.query.pageToken!==undefined&&(typeof req.query.pageToken!=='string'||req.query.pageToken.length>2048))throw Error('Drive 목록 페이지를 다시 확인해 주세요');
-      const params=new URLSearchParams({q:"trashed = false and mimeType = 'application/vnd.google-apps.folder' and (appProperties has { key='personaRole' and value='package' } or appProperties has { key='personasRole' and value='package' })",fields:'nextPageToken,files(id,name,createdTime)',orderBy:'createdTime desc',pageSize:'50'});
-      if(req.query.pageToken)params.set('pageToken',req.query.pageToken);
-      const result=await jsonCall(req,api+'?'+params);
-      res.json({files:result.files||[],nextPageToken:result.nextPageToken||null});
+      const files=await listDriveProjects(url=>jsonCall(req,url));
+      res.json({files,nextPageToken:null});
     }catch(error){res.status(400).json({error:error.message});}
   });
   router.get('/packages/:id/archive',requireUser,async(req,res)=>{
     try{
       const id=req.params.id;
       if(!/^[a-zA-Z0-9_-]{1,200}$/.test(id))throw Error('Drive 프로젝트 주소를 확인해 주세요');
-      const meta=await jsonCall(req,api+'/'+id+'?fields=id,mimeType,trashed,appProperties');
-      if(meta.trashed||meta.mimeType!=='application/vnd.google-apps.folder'||(!['package'].includes(meta.appProperties?.personaRole)&&meta.appProperties?.personasRole!=='package'))return res.status(404).json({error:'Persona에서 저장한 프로젝트 폴더를 선택해 주세요'});
-      const params=new URLSearchParams({q:`'${id}' in parents and trashed = false and name = 'dataset.zip' and (appProperties has { key='personaRole' and value='dataset' } or appProperties has { key='personasRole' and value='dataset' })`,fields:'files(id,size)',pageSize:'2'});
-      const {files=[]}=await jsonCall(req,api+'?'+params);
-      if(files.length!==1)return res.status(404).json({error:'이 폴더의 학습 ZIP을 확인할 수 없어요. 저장을 완료한 프로젝트를 선택해 주세요'});
-      const file=files[0],size=Number(file.size),limit=450*1024*1024;
+      let file;
+      try { file=await getDriveProjectArchive(url=>jsonCall(req,url),id); }
+      catch(error) { return res.status(404).json({error:error.message}); }
+      const size=Number(file.size),limit=450*1024*1024;
       if(!Number.isSafeInteger(size)||size<1||size>limit)throw Error('Drive 학습 ZIP은 450MB 이내로 불러올 수 있어요');
       const response=await drive(req,api+'/'+encodeURIComponent(file.id)+'?alt=media');
       res.set({'Content-Type':'application/zip','Content-Disposition':'attachment; filename="dataset.zip"','Content-Length':String(size)});

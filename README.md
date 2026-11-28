@@ -92,11 +92,11 @@ modal run scripts/modal_train.py --dataset-dir ./dataset_abc --trigger abc --mod
 
 ## Google 로그인과 Drive 프로젝트 보관
 
-서버의 `.env`에 `GOOGLE_CLIENT_ID`와 `GOOGLE_CLIENT_SECRET`을 설정합니다. Google Auth Platform에서 웹 애플리케이션 OAuth 클라이언트를 만들고 실제 Tailscale HTTPS 주소와 `http://localhost:8190`을 승인된 JavaScript 원본으로, 각 주소 뒤에 `/api/google/callback`을 붙인 주소를 승인된 리디렉션 URI로 등록합니다. Drive API를 사용 설정하고 테스트 모드에서는 사용할 Google 계정을 테스트 사용자로 추가합니다. 로그인 범위는 `openid`, `email`, `profile`, `drive.file`입니다. 전체 Drive 접근 권한을 요청하지 않습니다.
+서버의 `.env`에 `GOOGLE_CLIENT_ID`와 `GOOGLE_CLIENT_SECRET`을 설정합니다. Google Auth Platform에서 웹 애플리케이션 OAuth 클라이언트를 만들고 실제 Tailscale HTTPS 주소와 `http://localhost:8190`을 승인된 JavaScript 원본으로, 각 주소 뒤에 `/api/google/callback`을 붙인 주소를 승인된 리디렉션 URI로 등록합니다. Drive API를 사용 설정하고 테스트 모드에서는 사용할 Google 계정을 테스트 사용자로 추가합니다. 로그인 범위는 `openid`, `email`, `profile`, `drive.file`, `drive.readonly`입니다. 직접 넣은 파일을 읽기 위해 Drive 전체 읽기 권한을 요청하며, 앱의 불러오기 탐색은 `Persona Studio` 하위로 제한합니다. 저장과 수정은 `drive.file`이 허용하는 앱 파일에만 수행합니다. 기존 사용자는 설정에서 Google에 다시 연결해 추가 읽기 권한을 허용해야 합니다.
 
 앱의 **Google Drive 보관함**에서 로그인한 후 검토 완료 프로젝트를 저장합니다. 내 Drive의 `Persona Studio` 아래 새로운 폴더에 `dataset.zip`을 안전하게 백업합니다. 업로드는 8MB 조각으로 전송하며 중단해도 로컬 프로젝트는 유지합니다.
 
-**Drive 프로젝트 불러오기 → 저장한 프로젝트 찾기**에서 이 앱이 저장한 폴더를 선택하고 새 프로젝트 사본으로 복원합니다. 이미지, TXT 캡션과 검토 상태, 구도 및 학습 설정을 가져오며 현재 프로젝트는 보관합니다. 새 패키지는 캐릭터 설명, 스타일과 참조 이미지도 포함합니다. 이전 버전의 패키지는 이미지와 캡션을 복원하고 저장 당시 포함되지 않았던 캐릭터 설명과 참조 이미지를 보완하도록 안내합니다. 저장 항목은 최근 순으로 50개씩 조회하며 ZIP 다운로드와 복원을 중단할 수 있습니다. 로그인한 계정의 앱 생성 파일만 조회하며 전체 Drive 접근 권한을 추가하지 않습니다. 파일 수, 압축 해제 크기와 경로, 이미지 및 캡션 짝을 검사한 뒤 브라우저에 저장합니다.
+**Drive 프로젝트 불러오기 → 저장한 프로젝트 찾기**에서 `Persona Studio` 폴더와 모든 하위 경로의 `dataset.zip`을 찾고, 경로를 선택해 새 프로젝트 사본으로 복원합니다. 앱 전용 메타데이터가 없는 폴더와 직접 넣은 파일도 포함하며, 모든 조회 페이지를 탐색해 최근 순으로 표시합니다. 폴더 이름이 같은 경우 전체 경로로 구분합니다. 이미지, TXT 캡션과 검토 상태, 구도 및 학습 설정을 가져오며 현재 프로젝트는 보관합니다. 새 패키지는 캐릭터 설명, 스타일과 참조 이미지도 포함합니다. 이전 버전의 패키지는 이미지와 캡션을 복원하고 저장 당시 포함되지 않았던 캐릭터 설명과 참조 이미지를 보완하도록 안내합니다. 실제 불러오기에서도 선택한 경로가 `Persona Studio` 안인지 재확인하고 `dataset.zip`이 하나인 경우만 허용합니다. ZIP 다운로드와 복원을 중단할 수 있으며, 파일 수, 압축 해제 크기와 경로, 이미지 및 캡션 짝을 검사한 뒤 브라우저에 저장합니다.
 
 클라이언트 비밀과 OAuth 토큰은 브라우저 저장소나 프로젝트 백업에 포함하지 않습니다. 로그인 세션과 토큰은 서버 메모리에 유지하며 8시간 뒤 또는 서버 재시작 시 다시 로그인합니다. Google 로그아웃은 이 앱의 세션을 종료하며 Google 계정의 앱 접근 권한 철회는 Google 계정 설정에서 진행합니다.
 

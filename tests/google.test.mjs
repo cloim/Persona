@@ -5,8 +5,9 @@ import {createServer} from 'node:http';
 import {googleRouter,GOOGLE_SCOPES,validChunkRange,safeDriveName} from '../server/google.mjs';
 import {newProject} from '../src/lib/dataset.mjs';
 
-test('Drive permissions and chunk validation remain bounded to app files',()=>{
+test('Drive permissions allow reading existing files while writes remain app scoped',()=>{
  assert.ok(GOOGLE_SCOPES.includes('https://www.googleapis.com/auth/drive.file'));assert.ok(!GOOGLE_SCOPES.includes('https://www.googleapis.com/auth/drive'));
+ assert.ok(GOOGLE_SCOPES.includes('https://www.googleapis.com/auth/drive.readonly'));
  assert.equal(safeDriveName('name/unsafe\\folder'),'name_unsafe_folder');
  assert.ok(validChunkRange('bytes 0-3/10',10,0,4));assert.ok(!validChunkRange('bytes 4-7/10',10,0,4));assert.ok(!validChunkRange('bytes 0-10/10',10,0,11));
 });
@@ -19,9 +20,10 @@ test('OAuth state, private session and resumable Drive package flow',async t=>{
   if(options.method==='POST'){const data=JSON.parse(options.body);return Response.json({id:'folder-'+external.length,name:data.name});}
   const params=new URL(url).searchParams;
   if(params.get('alt')==='media')return new Response(new Uint8Array([1,2,3,4]));
-  if(params.get('fields')?.includes('appProperties'))return Response.json({id:'saved-folder',mimeType:'application/vnd.google-apps.folder',appProperties:{personaRole:url.includes('outside')?'other':'package',personasRole:url.includes('outside')?'other':'package'}});
-  if(params.get('q')?.includes('in parents'))return Response.json({files:[{id:'saved-zip',size:'4'}]});
-  if(params.get('q')?.includes("value='package'"))return Response.json({files:[{id:'saved-folder',name:'Example',createdTime:'2026-11-15T00:00:00Z'}],nextPageToken:'next-page'});
+  if(params.get('fields')?.includes('parents'))return Response.json({id:url.includes('studio-root')?'studio-root':'saved-folder',name:url.includes('studio-root')?'Persona Studio':'Example',mimeType:'application/vnd.google-apps.folder',parents:url.includes('outside')?[]:['studio-root']});
+  if(params.get('q')?.includes("name = 'Persona Studio'"))return Response.json({files:[{id:'studio-root',name:'Persona Studio',mimeType:'application/vnd.google-apps.folder'}]});
+  if(params.get('q')?.includes("'studio-root' in parents"))return Response.json({files:[{id:'saved-folder',name:'Example',mimeType:'application/vnd.google-apps.folder',createdTime:'2026-11-15T00:00:00Z'}]});
+  if(params.get('q')?.includes('in parents'))return Response.json({files:[{id:'saved-zip',name:'dataset.zip',mimeType:'application/zip',size:'4'}]});
   return Response.json({files:[]});
  };
  const origins=new Set(['http://127.0.0.1:1']);
@@ -37,7 +39,7 @@ test('OAuth state, private session and resumable Drive package flow',async t=>{
  const pkg=await(await call('/packages',{projectId:'project-1',name:'Example'})).json();assert.ok(pkg.driveFolderPath.startsWith('Persona Studio/'));
  for(const name of ['dataset.zip']){const upload=await(await call(`/packages/${pkg.id}/uploads`,{name,size:4})).json();let result=await(await call(`/uploads/${upload.id}/chunk`,new Uint8Array([1,2]),{'Content-Range':'bytes 0-1/4'})).json();assert.equal(result.offset,2);assert.ok(!result.file);result=await(await call(`/uploads/${upload.id}/chunk`,new Uint8Array([3,4]),{'Content-Range':'bytes 2-3/4'})).json();assert.equal(result.offset,4);}
  const complete=await(await call(`/packages/${pkg.id}/complete`,{})).json();assert.ok(complete.folderUrl.startsWith('https://drive.google.com/drive/folders/'));assert.ok(!external.some(req=>req.url.includes('permissions')));
- const list=await(await call('/packages?pageToken=previous-page')).json();assert.equal(list.files[0].id,'saved-folder');assert.equal(list.nextPageToken,'next-page');assert.ok(external.some(req=>new URL(req.url).searchParams.get('pageToken')==='previous-page'));
+ const list=await(await call('/packages')).json();assert.equal(list.files[0].id,'saved-folder');assert.equal(list.files[0].path,'Persona Studio/Example');assert.equal(list.nextPageToken,null);
  assert.equal((await call('/packages/outside/archive')).status,404);assert.equal((await call('/packages/bad%27id/archive')).status,400);
  const archive=await call('/packages/saved-folder/archive');assert.equal(archive.headers.get('content-type'),'application/zip');assert.deepEqual([...new Uint8Array(await archive.arrayBuffer())],[1,2,3,4]);
 });
