@@ -140,13 +140,6 @@ export function resizeSlots(project, size) {
   return { next, removed };
 }
 
-export function squareCropRect(width, height, align = 'center') {
-  const size = Math.min(width, height);
-  const sx = (width - size) / 2;
-  const sy = align === 'top' ? 0 : align === 'bottom' ? height - size : (height - size) / 2;
-  return { sx, sy, size };
-}
-
 export function readiness(project) {
   const filled = project.slots.filter(s => s.image);
   const reviewed = filled.filter(s => s.reviewed && s.caption.trim());

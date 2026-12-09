@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { newProject, createSlots, PRESETS, GROUPS, DEFAULT_SIZE, resizeSlots, captionFor, promptFor, squareCropRect, readiness } from '../src/lib/dataset.mjs';
+import { newProject, createSlots, PRESETS, GROUPS, DEFAULT_SIZE, resizeSlots, captionFor, promptFor, readiness } from '../src/lib/dataset.mjs';
+import { initialSquareCrop, clampSquareCrop, moveSquareCrop, resizeSquareCrop } from '../src/lib/crop.mjs';
 import { exportDataset, validateBackup } from '../src/lib/export.mjs';
 import { trainingConfig, TRAINING_MODELS, defaultTraining, migrateTraining, selectTrainingModel } from '../src/lib/training.mjs';
 
@@ -40,12 +41,22 @@ test('caption starts with trigger and avoids immutable identity while prompt car
   const p = newProject(); p.identity='silver hair, red eyes'; const slot=p.slots[0];
   assert.ok(captionFor(p,slot).startsWith(p.trigger+', ')); assert.ok(!captionFor(p,slot).includes('silver hair')); assert.ok(captionFor(p,slot).includes(slot.outfit)); assert.ok(promptFor(p,slot).includes('silver hair')); assert.ok(promptFor(p,slot).includes('front view')); assert.ok(promptFor(p,slot).includes(`Outfit: ${slot.outfit}.`));
 });
-test('squareCropRect crops 1:1 using top, center, or bottom vertical anchor', () => {
-  assert.deepEqual(squareCropRect(768, 1280, 'top'), { sx: 0, sy: 0, size: 768 });
-  assert.deepEqual(squareCropRect(768, 1280, 'center'), { sx: 0, sy: 256, size: 768 });
-  assert.deepEqual(squareCropRect(768, 1280, 'bottom'), { sx: 0, sy: 512, size: 768 });
-  assert.deepEqual(squareCropRect(1280, 768, 'top'), { sx: 256, sy: 0, size: 768 });
-  assert.deepEqual(squareCropRect(1024, 1024, 'bottom'), { sx: 0, sy: 0, size: 1024 });
+test('1:1 crop tool initializes, moves, and resizes from all four corners while staying inside bounds', () => {
+  assert.deepEqual(initialSquareCrop(768, 1280), { x: 0, y: 256, size: 768 });
+  assert.deepEqual(initialSquareCrop(1280, 768), { x: 256, y: 0, size: 768 });
+  const start = { x: 200, y: 200, size: 400 };
+  assert.deepEqual(moveSquareCrop(start, -500, 1000, 1000, 1200), { x: 0, y: 800, size: 400 });
+  assert.deepEqual(resizeSquareCrop(start, 'se', 100, 20, 1000, 1200), { x: 200, y: 200, size: 500 });
+  assert.deepEqual(resizeSquareCrop(start, 'nw', -100, -100, 1000, 1200), { x: 100, y: 100, size: 500 });
+  assert.deepEqual(resizeSquareCrop(start, 'ne', 150, -50, 1000, 1200), { x: 200, y: 50, size: 550 });
+  assert.deepEqual(resizeSquareCrop(start, 'sw', -120, 40, 1000, 1200), { x: 80, y: 200, size: 520 });
+  const clampedSe = resizeSquareCrop(start, 'se', 9999, 9999, 1000, 1200);
+  assert.deepEqual(clampedSe, { x: 200, y: 200, size: 800 });
+  const clampedMin = resizeSquareCrop(start, 'nw', 9999, 9999, 1000, 1200);
+  assert.equal(clampedMin.x + clampedMin.size, 600);
+  assert.equal(clampedMin.y + clampedMin.size, 600);
+  assert.equal(clampedMin.size, 100);
+  assert.deepEqual(clampSquareCrop({ x: -10, y: -10, size: 9999 }, 800, 600), { x: 0, y: 0, size: 600 });
 });
 test('readiness blocks unreviewed captions, detects duplicate images and low resolution', () => {
   const p=newProject(); p.slots=p.slots.map((s,i)=>({...s,image:{...image,hash:String(i)},caption:captionFor(p,s),reviewed:true})); assert.equal(readiness(p).ready,true);

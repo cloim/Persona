@@ -1,32 +1,32 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronLeft, ChevronRight, Copy, Crop, Download, ImagePlus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, Crop, Download, ImagePlus, RefreshCw, RotateCcw, Sparkles, Trash2, Upload, WandSparkles } from 'lucide-react';
 import { Button, Field, Modal } from './ui';
 import Pose from './Pose';
-import { captionFor, promptFor, squareCropRect } from '../lib/dataset.mjs';
+import SquareCropper from './SquareCropper';
+import { captionFor, promptFor } from '../lib/dataset.mjs';
+import { clampSquareCrop, initialSquareCrop } from '../lib/crop.mjs';
 import { imageFromData } from '../lib/storage.mjs';
 import { download, copyText } from '../lib/export.mjs';
 import { api } from '../lib/api.mjs';
 
 const PROVIDER_NAMES = { comfy: 'ComfyUI', codex: 'Codex OAuth', api: 'OpenAI Compatible' };
-const CROP_POSITIONS = [
-  { key: 'top', label: '위' },
-  { key: 'center', label: '중앙' },
-  { key: 'bottom', label: '아래' },
-];
 
 export default function ShotEditor({ id, tab: requestedTab, openShot, project, updateSlot, registerImage, settings, notify, onClose, generation, setGeneration, projectRef, captionTask, runCaptions }) {
   const slot = project.slots.find(s => s.id === id);
   const input = useRef();
   const [uploading, setUploading] = useState(false);
   const [remove, setRemove] = useState(false);
-  const [cropAlign, setCropAlign] = useState('center');
+  const [cropArea, setCropArea] = useState(null);
   const currentProjectId = project.id;
   const index = project.slots.findIndex(s => s.id === id);
   const generating = generation?.slotId === id;
   const tab = requestedTab === 'caption' && !slot?.image ? 'image' : requestedTab;
+  const cropping = !!cropArea && tab === 'image' && !!slot?.image;
   const prompt = slot ? (slot.prompt || promptFor(project, slot)) : '';
   const navLocked = !!generation || remove;
+
+  useEffect(() => { setCropArea(null); }, [id, slot?.image?.hash, tab]);
 
   function move(step) {
     if (navLocked) return;
@@ -93,21 +93,27 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
     }
   }
 
-  async function crop() {
+  function startCrop() {
+    if (!slot?.image) return;
+    setCropArea(initialSquareCrop(slot.image.width, slot.image.height));
+  }
+
+  async function applyCrop() {
+    if (!cropArea || !slot?.image) return;
     setUploading(true);
     try {
       const img = new Image();
       img.src = slot.image.data;
       await img.decode();
-      const { sx, sy, size } = squareCropRect(img.width, img.height, cropAlign);
+      const rect = clampSquareCrop(cropArea, img.width, img.height);
       const canvas = document.createElement('canvas');
-      canvas.width = Math.round(size);
-      canvas.height = Math.round(size);
-      canvas.getContext('2d').drawImage(img, sx, sy, size, size, 0, 0, canvas.width, canvas.height);
+      canvas.width = rect.size;
+      canvas.height = rect.size;
+      canvas.getContext('2d').drawImage(img, rect.x, rect.y, rect.size, rect.size, 0, 0, rect.size, rect.size);
       const image = await imageFromData(canvas.toDataURL('image/png'));
       await registerImage(id, image, 'crop');
-      const label = CROP_POSITIONS.find(p => p.key === cropAlign)?.label || '중앙';
-      notify(`${label} 기준 1:1로 잘랐어요. 원본은 교체 전에 내려받아 보관할 수 있어요`);
+      setCropArea(null);
+      notify(`선택한 영역을 ${rect.size} × ${rect.size} (1:1)로 잘랐어요. 원본은 교체 전에 내려받아 보관할 수 있어요`);
     } catch {
       notify('이미지를 자르지 못했어요', true);
     } finally {
@@ -131,11 +137,15 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
       <Button variant="primary" icon={Check} onClick={onClose}>완료</Button>
     </>}>
       <div className="shot-editor">
-        <div className={`editor-preview${slot.image ? '' : ' no-image'}`} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); upload(e.dataTransfer.files[0]); }}>
-          {slot.image ? <img src={slot.image.data} alt={slot.title}/> : <>
-            <Pose group={slot.group} index={Number(id.split('-')[1])} view={slot.view}/>
-            <div className="editor-empty"><ImagePlus size={24}/><strong>이 모습을 담아 주세요</strong><span>{slot.tip}</span></div>
-          </>}
+        <div className={`editor-preview${slot.image ? '' : ' no-image'}`} onDragOver={e => { if (!cropping) e.preventDefault(); }} onDrop={e => { if (cropping) return; e.preventDefault(); upload(e.dataTransfer.files[0]); }}>
+          {slot.image
+            ? (cropping
+              ? <SquareCropper src={slot.image.data} width={slot.image.width} height={slot.image.height} crop={cropArea} onChange={setCropArea} alt={slot.title}/>
+              : <img src={slot.image.data} alt={slot.title}/>)
+            : <>
+              <Pose group={slot.group} index={Number(id.split('-')[1])} view={slot.view}/>
+              <div className="editor-empty"><ImagePlus size={24}/><strong>이 모습을 담아 주세요</strong><span>{slot.tip}</span></div>
+            </>}
         </div>
         <div className="editor-controls">
           <div className="editor-nav">
@@ -150,29 +160,24 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
           {tab === 'image' && <div className="editor-section" role="tabpanel">
             <div className="inline-actions">
               <Button busy={uploading} disabled={generating} icon={Upload} onClick={() => input.current.click()}>{slot.image ? '이미지 교체' : '이미지 업로드'}</Button>
+              {slot.image && !cropping && <Button icon={Crop} disabled={generating || uploading} onClick={startCrop}>1:1 자르기</Button>}
               {slot.image && <Button variant="ghost" icon={Download} onClick={async () => download(await (await fetch(slot.image.data)).blob(), slot.image.name)}>원본 저장</Button>}
               {slot.image && <button type="button" className="icon-button danger" aria-label="등록 이미지 삭제" data-tooltip="이미지 삭제" onClick={() => setRemove(true)}><Trash2 size={18}/></button>}
             </div>
             <input ref={input} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={e => upload(e.target.files[0])}/>
-            {slot.image && <div className="crop-row">
-              <Field label="1:1 자르기 기준">
-                <div className="segmented crop-align" role="group" aria-label="1:1 자르기 기준">
-                  {CROP_POSITIONS.map(p => (
-                    <button
-                      type="button"
-                      key={p.key}
-                      className={cropAlign === p.key ? 'active' : ''}
-                      aria-pressed={cropAlign === p.key}
-                      onClick={() => setCropAlign(p.key)}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </Field>
-              <Button icon={Crop} busy={uploading} onClick={crop}>적용</Button>
+            {cropping && <div className="crop-row">
+              <div className="crop-meta">
+                <strong>1:1 자르기 영역</strong>
+                <span>{cropArea.size} × {cropArea.size} px</span>
+              </div>
+              <small className="field-hint">영역을 끌어 위치를 옮기고 네 모서리를 끌어 크기를 조절하세요 · 1:1 비율 유지</small>
+              {cropArea.size < 768 && <small className="field-error">768px 미만으로 자르면 저해상도 경고가 표시될 수 있어요</small>}
+              <div className="inline-actions">
+                <Button variant="primary" icon={Crop} busy={uploading} onClick={applyCrop}>자르기 적용</Button>
+                <Button variant="ghost" icon={RotateCcw} disabled={uploading} onClick={startCrop}>초기화</Button>
+                <Button variant="ghost" disabled={uploading} onClick={() => setCropArea(null)}>취소</Button>
+              </div>
             </div>}
-            {slot.image && <small className="field-hint">{CROP_POSITIONS.find(p => p.key === cropAlign)?.label} 기준 1:1 정사각형으로 잘라 현재 이미지를 교체해요</small>}
             <p className="card-note"><strong>구도 체크 포인트</strong> · {slot.tip}</p>
           </div>}
 
