@@ -1,21 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ChevronLeft, ChevronRight, Copy, Crop, Download, ImagePlus, RefreshCw, Sparkles, Trash2, Upload, WandSparkles } from 'lucide-react';
-import { Button, Field, Modal, SelectControl } from './ui';
+import { Button, Field, Modal } from './ui';
 import Pose from './Pose';
-import { captionFor, promptFor } from '../lib/dataset.mjs';
+import { captionFor, promptFor, squareCropRect } from '../lib/dataset.mjs';
 import { imageFromData } from '../lib/storage.mjs';
 import { download, copyText } from '../lib/export.mjs';
 import { api } from '../lib/api.mjs';
 
 const PROVIDER_NAMES = { comfy: 'ComfyUI', codex: 'Codex OAuth', api: 'OpenAI Compatible' };
+const CROP_POSITIONS = [
+  { key: 'top', label: '위' },
+  { key: 'center', label: '중앙' },
+  { key: 'bottom', label: '아래' },
+];
 
 export default function ShotEditor({ id, tab: requestedTab, openShot, project, updateSlot, registerImage, settings, notify, onClose, generation, setGeneration, projectRef, captionTask, runCaptions }) {
   const slot = project.slots.find(s => s.id === id);
   const input = useRef();
   const [uploading, setUploading] = useState(false);
   const [remove, setRemove] = useState(false);
-  const [cropRatio, setCropRatio] = useState('1');
+  const [cropAlign, setCropAlign] = useState('center');
   const currentProjectId = project.id;
   const index = project.slots.findIndex(s => s.id === id);
   const generating = generation?.slotId === id;
@@ -94,16 +99,15 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
       const img = new Image();
       img.src = slot.image.data;
       await img.decode();
-      const ratio = Number(cropRatio);
-      let w = img.width, h = img.height;
-      if (w / h > ratio) w = h * ratio; else h = w / ratio;
+      const { sx, sy, size } = squareCropRect(img.width, img.height, cropAlign);
       const canvas = document.createElement('canvas');
-      canvas.width = Math.round(w);
-      canvas.height = Math.round(h);
-      canvas.getContext('2d').drawImage(img, (img.width - w) / 2, (img.height - h) / 2, w, h, 0, 0, canvas.width, canvas.height);
+      canvas.width = Math.round(size);
+      canvas.height = Math.round(size);
+      canvas.getContext('2d').drawImage(img, sx, sy, size, size, 0, 0, canvas.width, canvas.height);
       const image = await imageFromData(canvas.toDataURL('image/png'));
       await registerImage(id, image, 'crop');
-      notify('중앙 기준으로 잘랐어요. 원본은 교체 전에 내려받아 보관할 수 있어요');
+      const label = CROP_POSITIONS.find(p => p.key === cropAlign)?.label || '중앙';
+      notify(`${label} 기준 1:1로 잘랐어요. 원본은 교체 전에 내려받아 보관할 수 있어요`);
     } catch {
       notify('이미지를 자르지 못했어요', true);
     } finally {
@@ -129,7 +133,7 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
       <div className="shot-editor">
         <div className={`editor-preview${slot.image ? '' : ' no-image'}`} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); upload(e.dataTransfer.files[0]); }}>
           {slot.image ? <img src={slot.image.data} alt={slot.title}/> : <>
-            <Pose group={slot.group} index={Number(id.split('-')[1])}/>
+            <Pose group={slot.group} index={Number(id.split('-')[1])} view={slot.view}/>
             <div className="editor-empty"><ImagePlus size={24}/><strong>이 모습을 담아 주세요</strong><span>{slot.tip}</span></div>
           </>}
         </div>
@@ -151,16 +155,24 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
             </div>
             <input ref={input} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={e => upload(e.target.files[0])}/>
             {slot.image && <div className="crop-row">
-              <Field label="자르기 비율">
-                <SelectControl value={cropRatio} onChange={e => setCropRatio(e.target.value)}>
-                  <option value="1">1:1 정사각형</option>
-                  <option value="0.75">3:4 세로</option>
-                  <option value="1.333333333">4:3 가로</option>
-                </SelectControl>
+              <Field label="1:1 자르기 기준">
+                <div className="segmented crop-align" role="group" aria-label="1:1 자르기 기준">
+                  {CROP_POSITIONS.map(p => (
+                    <button
+                      type="button"
+                      key={p.key}
+                      className={cropAlign === p.key ? 'active' : ''}
+                      aria-pressed={cropAlign === p.key}
+                      onClick={() => setCropAlign(p.key)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
               </Field>
               <Button icon={Crop} busy={uploading} onClick={crop}>적용</Button>
             </div>}
-            {slot.image && <small className="field-hint">중앙 기준으로 잘라 현재 이미지를 교체해요</small>}
+            {slot.image && <small className="field-hint">{CROP_POSITIONS.find(p => p.key === cropAlign)?.label} 기준 1:1 정사각형으로 잘라 현재 이미지를 교체해요</small>}
             <p className="card-note"><strong>구도 체크 포인트</strong> · {slot.tip}</p>
           </div>}
 
@@ -170,7 +182,10 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
               <Field label="시점과 포즈"><input value={slot.view} onChange={e => updateSlot(id, { view: e.target.value, reviewed: false })}/></Field>
               <Field label="표정"><input value={slot.expression} onChange={e => updateSlot(id, { expression: e.target.value, reviewed: false })}/></Field>
             </div>
-            <Field label="조명과 배경"><input value={slot.light} onChange={e => updateSlot(id, { light: e.target.value, reviewed: false })}/></Field>
+            <div className="form-grid two">
+              <Field label="의상"><input value={slot.outfit || ''} onChange={e => updateSlot(id, { outfit: e.target.value, reviewed: false })}/></Field>
+              <Field label="조명과 배경"><input value={slot.light} onChange={e => updateSlot(id, { light: e.target.value, reviewed: false })}/></Field>
+            </div>
             <Field label="생성 프롬프트" hint="구도에 맞춰 준비한 프롬프트를 자유롭게 수정해요">
               <textarea className="prompt-textarea" rows={8} maxLength={16000} value={prompt} onChange={e => updateSlot(id, { prompt: e.target.value })}/>
             </Field>

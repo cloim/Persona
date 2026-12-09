@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { readiness, newProject } from './dataset.mjs';
+import { readiness, newProject, VALID_GROUPS, VALID_SIZES } from './dataset.mjs';
 import { trainingConfig, TRAINING_MODELS, migrateTraining, defaultTraining, trainingTarget } from './training.mjs';
 
 export function safeName(value) { return value.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'character'; }
@@ -29,12 +29,12 @@ export async function exportDataset(project, options = {}) {
   return zip.generateAsync({ type: 'blob', compression: 'STORE' });
 }
 export function validateBackup(data) {
-  if (!data || !['persona-project-v1', 'personas-project-v1'].includes(data.format) || !data.project || ![12,24,36,48].includes(data.project.size)) throw new Error('Persona 프로젝트 백업 파일을 선택해 주세요');
+  if (!data || !['persona-project-v1', 'personas-project-v1'].includes(data.format) || !data.project || !VALID_SIZES.includes(data.project.size)) throw new Error('Persona 프로젝트 백업 파일을 선택해 주세요');
   const p = data.project;
   if (typeof p.name !== 'string' || typeof p.trigger !== 'string' || typeof p.identity !== 'string' || !['illustration','anime','photo'].includes(p.style) || !Array.isArray(p.slots) || p.slots.length !== p.size || ![...TRAINING_MODELS.map(m => m.id), 'sdxl', 'sd15'].includes(p.model) || !p.training || typeof p.training.checkpoint !== 'string') throw new Error('프로젝트 데이터 형식을 확인해 주세요');
   const validImage = image => typeof image.data === 'string' && ['image/png','image/jpeg','image/webp'].includes(image.type) && image.data.startsWith(`data:${image.type};base64,`) && /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(image.data) && Number.isFinite(image.width) && image.width > 0 && Number.isFinite(image.height) && image.height > 0 && typeof image.name === 'string' && /^[a-f0-9]{64}$/.test(image.hash);
   for (const s of p.slots) {
-    if (typeof s.id !== 'string' || !['portrait','expression','body','variation'].includes(s.group) || !['title','view','expression','light','caption','prompt'].every(k => typeof s[k] === 'string')) throw new Error('이미지 슬롯 정보가 올바르지 않아요');
+    if (typeof s.id !== 'string' || !VALID_GROUPS.includes(s.group) || !['title','view','expression','light','caption','prompt'].every(k => typeof s[k] === 'string') || (s.outfit !== undefined && typeof s.outfit !== 'string')) throw new Error('이미지 슬롯 정보가 올바르지 않아요');
     if (s.image && !validImage(s.image)) throw new Error('백업 이미지 정보를 확인해 주세요');
   }
   if (p.reference && !validImage(p.reference)) throw new Error('참조 이미지를 확인해 주세요');
@@ -58,7 +58,7 @@ export async function importTrainingPackage(bytes,readImage,{signal,onProgress=(
   const manifestFile=zip.file('manifest.json');
   if(!manifestFile||manifestFile._data.uncompressedSize>35*1024*1024)throw Error('Persona 학습 패키지의 manifest.json을 확인해 주세요');
   const m=JSON.parse(await manifestFile.async('string'));
-  if(![1,2].includes(m.version)||![12,24,36,48].includes(m.count)||!Array.isArray(m.shots)||m.shots.length!==m.count||typeof m.trigger!=='string'||!/^[a-zA-Z0-9_-]{2,64}$/.test(m.trigger))throw Error('Persona 학습 패키지 정보를 확인해 주세요');
+  if(![1,2].includes(m.version)||!VALID_SIZES.includes(m.count)||!Array.isArray(m.shots)||m.shots.length!==m.count||typeof m.trigger!=='string'||!/^[a-zA-Z0-9_-]{2,64}$/.test(m.trigger))throw Error('Persona 학습 패키지 정보를 확인해 주세요');
   const p={...newProject(),name:m.name,trigger:m.trigger,model:m.model,size:m.count,identity:m.version===2?m.identity:'',style:m.version===2?m.style:'illustration',reference:m.version===2?m.reference:null};
   p.training=m.version===2?m.training:defaultTraining(m.model);
   if(m.previousTraining)p.previousTraining=m.previousTraining;

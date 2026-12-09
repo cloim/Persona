@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { ImagePlus, Images, LoaderCircle, Plus, TriangleAlert, Upload } from 'lucide-react';
-import { PRESETS, GROUPS, readiness, resizeSlots } from '../lib/dataset.mjs';
+import { PRESETS, GROUPS, groupInfo, readiness, resizeSlots } from '../lib/dataset.mjs';
 import { Button, SelectControl, Modal, Empty } from '../components/ui';
 import Pose from '../components/Pose';
 
@@ -18,14 +18,17 @@ export default function DatasetPage({ project, updateProject, openShot, register
   const [drag, setDrag] = useState(false);
   const input = useRef();
   const progress = readiness(project);
-  const filtered = project.slots.filter(s => (group === 'all' || s.group === group) && (status === 'all' || (status === 'empty' ? !s.image : !!s.image)));
-  const filtersActive = group !== 'all' || status !== 'all';
+  const groupKeys = [...new Set([...GROUPS.map(g => g.key), ...project.slots.map(s => s.group)])];
+  const visibleGroups = groupKeys.map(key => groupInfo(key)).filter(g => project.slots.some(s => s.group === g.key));
+  const activeGroup = group === 'all' || visibleGroups.some(g => g.key === group) ? group : 'all';
+  const filtered = project.slots.filter(s => (activeGroup === 'all' || s.group === activeGroup) && (status === 'all' || (status === 'empty' ? !s.image : !!s.image)));
+  const filtersActive = activeGroup !== 'all' || status !== 'all';
 
   function changeSize(size) {
     if (generation || busy) return notify('현재 작업이 끝나면 이미지셋 크기를 바꿔 주세요', true);
     const { next, removed } = resizeSlots(project, size);
     if (removed.length) setPendingSize({ size, next, removed });
-    else { updateProject({ size, slots: next }); notify(`${size}장 구성으로 준비했어요. 기존 이미지와 캡션은 이어서 사용해요`); }
+    else { updateProject({ size, slots: next }); setGroup('all'); notify(`${size}장 구성으로 준비했어요. 기존 이미지와 캡션은 이어서 사용해요`); }
   }
 
   async function bulkUpload(files) {
@@ -52,16 +55,17 @@ export default function DatasetPage({ project, updateProject, openShot, register
         {STATUS_FILTERS.map(f => <button type="button" key={f.key} className={status === f.key ? 'active' : ''} aria-pressed={status === f.key} onClick={() => setStatus(f.key)}>{f.label}</button>)}
       </div>
       <div className="chip-row">
-        <button type="button" className="chip" aria-pressed={group === 'all'} onClick={() => setGroup('all')}>전체 <b>{progress.filled}/{progress.total}</b></button>
-        {GROUPS.map(g => {
+        <button type="button" className="chip" aria-pressed={activeGroup === 'all'} onClick={() => setGroup('all')}>전체 <b>{progress.filled}/{progress.total}</b></button>
+        {visibleGroups.map(g => {
           const list = project.slots.filter(s => s.group === g.key);
-          return <button type="button" key={g.key} className="chip" aria-pressed={group === g.key} onClick={() => setGroup(group === g.key ? 'all' : g.key)}>
+          return <button type="button" key={g.key} className="chip" aria-pressed={activeGroup === g.key} onClick={() => setGroup(activeGroup === g.key ? 'all' : g.key)}>
             <i className="group-dot" style={{ '--group-color': g.color }}/>{g.tag} <b>{list.filter(s => s.image).length}/{list.length}</b>
           </button>;
         })}
       </div>
       <div className="toolbar-end">
         <SelectControl aria-label="이미지셋 크기" value={project.size} disabled={busy || !!generation} onChange={e => changeSize(Number(e.target.value))}>
+          {!PRESETS.some(p => p.value === project.size) && <option value={project.size}>{project.size}장 · 기존 구성</option>}
           {PRESETS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
         </SelectControl>
         <Button variant="primary" icon={Upload} busy={busy} disabled={!!generation || progress.complete} onClick={() => input.current.click()}>이미지 추가</Button>
@@ -85,11 +89,11 @@ export default function DatasetPage({ project, updateProject, openShot, register
       {filtered.length > 0 && <div className="shot-grid">
         {filtered.map(slot => {
           const index = project.slots.findIndex(s => s.id === slot.id);
-          const g = GROUPS.find(item => item.key === slot.group);
+          const g = groupInfo(slot.group);
           return <button type="button" key={slot.id} className={`shot-card${slot.image ? ' has-image' : ''}`} onClick={() => openShot(slot.id, 'image')} aria-label={`${String(index + 1).padStart(2, '0')} ${slot.title}${slot.image ? '' : ', 빈 슬롯'}`}>
             <span className="shot-visual">
               {slot.image ? <img src={slot.image.data} alt="" loading="lazy"/> : <>
-                <Pose group={slot.group} index={Number(slot.id.split('-')[1])}/>
+                <Pose group={slot.group} index={Number(slot.id.split('-')[1])} view={slot.view}/>
                 <span className="shot-add"><Plus size={22}/></span>
               </>}
               <span className="shot-number">{String(index + 1).padStart(2, '0')}</span>
@@ -105,7 +109,7 @@ export default function DatasetPage({ project, updateProject, openShot, register
 
     <Modal isOpen={!!pendingSize} onClose={() => setPendingSize(null)} title="이미지셋 크기 줄이기" footer={<>
       <Button onClick={() => setPendingSize(null)}>현재 구성 유지</Button>
-      <Button variant="primary" onClick={() => { updateProject({ size: pendingSize.size, slots: pendingSize.next }); setPendingSize(null); notify('새 이미지셋 크기를 적용했어요'); }}>선택한 크기로 변경</Button>
+      <Button variant="primary" onClick={() => { updateProject({ size: pendingSize.size, slots: pendingSize.next }); setGroup('all'); setPendingSize(null); notify('새 이미지셋 크기를 적용했어요'); }}>선택한 크기로 변경</Button>
     </>}>
       <p>{pendingSize?.removed.length}장의 등록된 이미지가 새 구성에 포함되지 않아요 · 필요한 이미지는 프로젝트 메뉴의 백업으로 먼저 보관해 주세요</p>
       <ul>{pendingSize?.removed.map(s => <li key={s.id}>{s.title}</li>)}</ul>

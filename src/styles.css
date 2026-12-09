@@ -1251,6 +1251,15 @@ input[type='checkbox'] {
   flex: 1;
 }
 
+.crop-align {
+  display: flex;
+  width: 100%;
+}
+
+.crop-align button {
+  flex: 1;
+}
+
 .provider-line {
   display: flex;
   align-items: center;

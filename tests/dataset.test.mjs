@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { newProject, createSlots, PRESETS, GROUPS, resizeSlots, captionFor, promptFor, readiness } from '../src/lib/dataset.mjs';
+import { newProject, createSlots, PRESETS, GROUPS, DEFAULT_SIZE, resizeSlots, captionFor, promptFor, squareCropRect, readiness } from '../src/lib/dataset.mjs';
 import { exportDataset, validateBackup } from '../src/lib/export.mjs';
 import { trainingConfig, TRAINING_MODELS, defaultTraining, migrateTraining, selectTrainingModel } from '../src/lib/training.mjs';
 
@@ -9,14 +9,43 @@ const image = { data: 'data:image/png;base64,iVBORw0KGgo=', name: 'test.png', wi
 test('every preset has exactly its count, all coverage groups and unique stable IDs', () => {
   for (const preset of PRESETS) { const slots = createSlots(preset.value); assert.equal(slots.length,preset.value); assert.equal(new Set(slots.map(s=>s.id)).size,preset.value); GROUPS.forEach((g,i)=> assert.equal(slots.filter(s=>s.group===g.key).length,preset.counts[i])); }
 });
+test('default 32-slot dataset covers all 15 close-up angle combinations plus diverse half and full body shots', () => {
+  const p = newProject();
+  assert.equal(p.size, 32);
+  assert.equal(DEFAULT_SIZE, 32);
+  assert.equal(p.slots.length, 32);
+  const closeups = p.slots.filter(s => s.group === 'portrait');
+  const half = p.slots.filter(s => s.group === 'half');
+  const body = p.slots.filter(s => s.group === 'body');
+  assert.equal(closeups.length, 15);
+  assert.equal(half.length, 9);
+  assert.equal(body.length, 8);
+  const yaws = ['front view', 'left 45-degree', 'right 45-degree', 'left 90-degree', 'right 90-degree'];
+  const pitches = ['level head', 'head tilted 15 degrees up', 'head tilted 15 degrees down'];
+  for (const yaw of yaws) {
+    for (const pitch of pitches) {
+      assert.ok(closeups.some(s => s.view.includes(yaw) && s.view.includes(pitch)), `missing close-up combo: ${yaw} + ${pitch}`);
+    }
+  }
+  assert.equal(new Set(p.slots.map(s => s.outfit)).size, 32);
+  assert.ok(p.slots.every(s => s.outfit && s.outfit.trim().length > 0));
+  assert.ok(new Set(p.slots.map(s => s.expression)).size >= 20);
+});
 test('resizing preserves registered images and reports images that would be lost', () => {
   const p = newProject(); p.slots[7] = { ...p.slots[7], image, caption:'custom',reviewed:true };
   const larger = resizeSlots(p,48); assert.equal(larger.next.find(s=>s.id===p.slots[7].id).caption,'custom'); assert.equal(larger.removed.length,0);
   assert.equal(resizeSlots(p,12).removed.length,1);
 });
-test('caption starts with trigger and avoids immutable identity while prompt carries it', () => {
+test('caption starts with trigger and avoids immutable identity while prompt carries it and outfit', () => {
   const p = newProject(); p.identity='silver hair, red eyes'; const slot=p.slots[0];
-  assert.ok(captionFor(p,slot).startsWith(p.trigger+', ')); assert.ok(!captionFor(p,slot).includes('silver hair')); assert.ok(promptFor(p,slot).includes('silver hair')); assert.ok(promptFor(p,slot).includes('front view'));
+  assert.ok(captionFor(p,slot).startsWith(p.trigger+', ')); assert.ok(!captionFor(p,slot).includes('silver hair')); assert.ok(captionFor(p,slot).includes(slot.outfit)); assert.ok(promptFor(p,slot).includes('silver hair')); assert.ok(promptFor(p,slot).includes('front view')); assert.ok(promptFor(p,slot).includes(`Outfit: ${slot.outfit}.`));
+});
+test('squareCropRect crops 1:1 using top, center, or bottom vertical anchor', () => {
+  assert.deepEqual(squareCropRect(768, 1280, 'top'), { sx: 0, sy: 0, size: 768 });
+  assert.deepEqual(squareCropRect(768, 1280, 'center'), { sx: 0, sy: 256, size: 768 });
+  assert.deepEqual(squareCropRect(768, 1280, 'bottom'), { sx: 0, sy: 512, size: 768 });
+  assert.deepEqual(squareCropRect(1280, 768, 'top'), { sx: 256, sy: 0, size: 768 });
+  assert.deepEqual(squareCropRect(1024, 1024, 'bottom'), { sx: 0, sy: 0, size: 1024 });
 });
 test('readiness blocks unreviewed captions, detects duplicate images and low resolution', () => {
   const p=newProject(); p.slots=p.slots.map((s,i)=>({...s,image:{...image,hash:String(i)},caption:captionFor(p,s),reviewed:true})); assert.equal(readiness(p).ready,true);
@@ -33,9 +62,11 @@ test('training ZIP pairs each image with caption and has matching AI Toolkit con
   assert.equal((await zip.file('dataset/my_persona_001.txt').async('string')).trim(),p.slots[0].caption);
 });
 test('unfinished set cannot be exported as training-ready', async()=>{ await assert.rejects(()=>exportDataset(newProject())); });
-test('backup import rejects malformed and non-image data and creates a new project ID',()=>{
+test('backup import rejects malformed and non-image data, supports legacy groups, and creates a new project ID',()=>{
   const p=newProject(); const backup={format:'persona-project-v1',project:p}; assert.notEqual(validateBackup(backup).id,p.id);
   const legacyBackup={format:'personas-project-v1',project:p}; assert.notEqual(validateBackup(legacyBackup).id,p.id);
+  const oldProject={...newProject(),size:12,slots:createSlots(12).map((s,i)=>({id:s.id,group:i<6?'expression':'variation',title:s.title,view:s.view,expression:s.expression,light:s.light,caption:'',prompt:'',image:null,reviewed:false}))};
+  assert.equal(validateBackup({format:'persona-project-v1',project:oldProject}).slots.length,12);
   assert.throws(()=>validateBackup({})); p.slots[0].image={data:'data:text/html;base64,abcd',width:100,height:100};assert.throws(()=>validateBackup(backup));
 });
 test('each base emits its own architecture, checkpoint, and training schedule',()=>{
