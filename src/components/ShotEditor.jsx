@@ -53,7 +53,6 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
     try {
       await registerImage(id, file);
       notify('이미지와 캡션 초안을 등록했어요');
-      openShot(id, 'caption');
     } catch (error) {
       notify(error.message, true);
     } finally {
