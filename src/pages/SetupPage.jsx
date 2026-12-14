@@ -4,6 +4,7 @@ import { ImagePlus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button, Field, SelectControl } from '../components/ui';
 import Pose from '../components/Pose';
 import { imageFromFile } from '../lib/storage.mjs';
+import { imageUrl } from '../lib/images.mjs';
 import { TRIGGER_PATTERN } from '../lib/steps.mjs';
 
 export default function SetupPage({ project, updateProject, notify }) {
@@ -45,7 +46,7 @@ export default function SetupPage({ project, updateProject, notify }) {
         onDragLeave={() => setDrag(false)}
         onDrop={e => { e.preventDefault(); setDrag(false); register(e.dataTransfer.files[0]); }}
       >
-        {project.reference ? <img src={project.reference.data} alt="캐릭터 참조"/> : <>
+        {project.reference ? <img src={imageUrl(project.reference)} alt="캐릭터 참조"/> : <>
           <Pose/>
           <span className="dropzone-label"><ImagePlus size={20}/>이미지를 끌어 놓거나 클릭해요</span>
         </>}

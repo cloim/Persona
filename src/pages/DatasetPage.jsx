@@ -3,6 +3,7 @@ import { ImagePlus, Images, LoaderCircle, Plus, TriangleAlert, Upload } from 'lu
 import { PRESETS, GROUPS, groupInfo, readiness, resizeSlots } from '../lib/dataset.mjs';
 import { Button, SelectControl, Modal, Empty } from '../components/ui';
 import Pose from '../components/Pose';
+import { imageUrl } from '../lib/images.mjs';
 
 const STATUS_FILTERS = [
   { key: 'all', label: '전체' },
@@ -92,7 +93,7 @@ export default function DatasetPage({ project, updateProject, openShot, register
           const g = groupInfo(slot.group);
           return <button type="button" key={slot.id} className={`shot-card${slot.image ? ' has-image' : ''}`} onClick={() => openShot(slot.id, 'image')} aria-label={`${String(index + 1).padStart(2, '0')} ${slot.title}${slot.image ? '' : ', 빈 슬롯'}`}>
             <span className="shot-visual">
-              {slot.image ? <img src={slot.image.data} alt="" loading="lazy"/> : <>
+              {slot.image ? <img src={imageUrl(slot.image)} alt="" loading="lazy"/> : <>
                 <Pose group={slot.group} index={Number(slot.id.split('-')[1])} view={slot.view}/>
                 <span className="shot-add"><Plus size={22}/></span>
               </>}

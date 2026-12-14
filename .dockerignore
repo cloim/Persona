@@ -8,3 +8,4 @@ dist
 docs
 tests
 .env
+data

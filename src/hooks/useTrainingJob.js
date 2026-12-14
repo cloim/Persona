@@ -3,62 +3,6 @@ import { api } from '../lib/api.mjs';
 
 const POLL_MS = 2500;
 const isActive = status => status === 'running' || status === 'cancelling';
-const TRAINING_PROJECT_KEY = 'persona-training-project';
-
-// 이 브라우저에서 학습을 시작한 프로젝트 ID. 외부 CLI 실행처럼 기록이 없으면 null
-export function trainingProjectId() {
-  try { return localStorage.getItem(TRAINING_PROJECT_KEY); } catch { return null; }
-}
-
-function resizeImageIfLarge(dataUrl, maxDim = 1280, quality = 0.9) {
-  return new Promise(resolve => {
-    if (typeof Image === 'undefined' || typeof document === 'undefined') return resolve(dataUrl);
-    const img = new Image();
-    img.onload = () => {
-      let { width, height } = img;
-      if (width <= maxDim && height <= maxDim) return resolve(dataUrl);
-      if (width > height) {
-        height = Math.round((height * maxDim) / width);
-        width = maxDim;
-      } else {
-        width = Math.round((width * maxDim) / height);
-        height = maxDim;
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', quality));
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
-}
-
-async function prepareSlotsForTraining(slots) {
-  const valid = (slots || []).filter(s => s.image && s.caption && s.caption.trim());
-  return Promise.all(valid.map(async s => {
-    let data = s.image.data;
-    let type = s.image.type || 'image/jpeg';
-    if (data && typeof data === 'string' && data.startsWith('data:image/')) {
-      try {
-        const resized = await resizeImageIfLarge(data, 1280, 0.9);
-        if (resized !== data) {
-          data = resized;
-          type = 'image/jpeg';
-        }
-      } catch {
-        // 원본 유지
-      }
-    }
-    return {
-      id: s.id,
-      caption: s.caption.trim(),
-      image: { data, type }
-    };
-  }));
-}
 
 export default function useTrainingJob(notify, trigger) {
   const [job, setJob] = useState({ status: 'idle' });
@@ -100,10 +44,8 @@ export default function useTrainingJob(notify, trigger) {
   const start = useCallback(async project => {
     try {
       notifyRef.current('학습용 데이터셋을 준비하고 있어요...');
-      const cleanSlots = await prepareSlotsForTraining(project.slots);
-      const { slots: _omitted, ...projectMeta } = project;
-      await api('/api/train/start', { project: projectMeta, slots: cleanSlots });
-      try { localStorage.setItem(TRAINING_PROJECT_KEY, project.id); } catch {}
+      // 이미지와 캡션은 서버가 DB에서 직접 읽는다
+      await api('/api/train/start', { projectId: project.id });
       notifyRef.current('Modal 클라우드 A10G 인스턴스에 학습 작업을 요청했어요');
       previous.current = 'running';
       setJob(prev => ({ ...prev, status: 'running', currentStep: 0, loss: null, outputFile: null, logs: ['[시스템] 학습 작업을 시작합니다...'] }));

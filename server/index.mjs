@@ -6,7 +6,8 @@ import { existsSync } from 'node:fs';
 import { allowedAccess } from './access.mjs';
 import { compatibleGenerate, comfyGenerate, codexGenerate, testProvider, codexStartDeviceAuth, codexGetDeviceAuthStatus } from './providers.mjs';
 import { captionImage } from './captions.mjs';
-import { googleRouter } from './google.mjs';
+import { openPersonaDb } from './db.mjs';
+import { stateApi } from './state-api.mjs';
 import { checkModalCli, getModalTrainingJob, cancelModalTraining, startModalTraining, getOutputFileStream, deployTrainedLora } from './modal.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -15,6 +16,13 @@ const app = express(); const token = randomBytes(32).toString('hex');
 const port = Number(process.env.PORT || 8190); const production = process.argv.includes('--production');
 const access = allowedAccess(port, process.env.PERSONA_ALLOWED_ORIGINS || process.env.PERSONAS_ALLOWED_ORIGINS);
 const jobs = new Map();
+// DATABASE_URL이 있으면 공용 PostgreSQL(comfymui-db)을, 없으면 data/pglite의 내장 PostgreSQL을 쓴다
+const db = await openPersonaDb(process.env.DATABASE_URL || path.resolve(root, process.env.PERSONA_DATA_DIR || 'data/pglite'));
+const prune = () => db.pruneImages().catch(error => console.error('[DB] 이미지 정리 실패:', error.message));
+prune();
+setInterval(prune, 6 * 3600_000).unref();
+// 해시로 저장된 이미지를 학습, 배포와 생성 도구가 쓰는 data URL 형식으로 바꾼다
+const withImageData = async image => image?.hash && !image.data ? { ...image, data: await db.imageDataUrl(image.hash) } : image;
 app.disable('x-powered-by');
 app.set('trust proxy', 'loopback');
 app.use('/api', (req, res, next) => {
@@ -25,9 +33,11 @@ app.use('/api', (req, res, next) => {
   if (req.method !== 'GET' && req.headers['x-persona-token'] !== token && req.headers['x-personas-token'] !== token) return res.status(403).json({ code:'csrf', error: '작업실을 새로고침한 뒤 다시 시도해 주세요' });
   next();
 });
-app.use(express.json({ limit: '100mb' }));
+app.use(express.json({ limit: '16mb' }));
 app.get('/api/session', (req, res) => res.json({ token, version: '1.0.0' }));
-app.use('/api/google', googleRouter({ origins:access.origins, clientId:process.env.GOOGLE_CLIENT_ID, clientSecret:process.env.GOOGLE_CLIENT_SECRET }));
+const stateRouter = stateApi(db);
+await stateRouter.ready;
+app.use('/api', stateRouter);
 let captionRunning=0;
 app.post('/api/caption',async(req,res)=>{
   if(captionRunning>=2)return res.status(429).json({error:'진행 중인 캡션 작성이 끝나면 다시 시도해 주세요'});
@@ -47,8 +57,9 @@ app.post('/api/codex/device-auth', async (req, res) => {
 app.get('/api/codex/device-auth/status', (req, res) => {
   res.json(codexGetDeviceAuthStatus());
 });
-app.post('/api/generate', (req, res) => {
-  const { settings, prompt, reference } = req.body;
+app.post('/api/generate', async (req, res) => {
+  const { settings, prompt } = req.body;
+  const reference = typeof req.body.referenceHash === 'string' ? await db.imageDataUrl(req.body.referenceHash) || undefined : req.body.reference;
   if (!settings || !['comfy', 'codex', 'api'].includes(settings.provider) || typeof prompt !== 'string' || prompt.length < 5 || prompt.length > 16000 || (reference && typeof reference !== 'string')) return res.status(400).json({ error: '생성 연결과 프롬프트를 확인해 주세요' });
   if ([...jobs.values()].some(j => j.status === 'running')) return res.status(409).json({ error: '진행 중인 이미지 생성이 끝난 뒤 시도해 주세요' });
   const id = crypto.randomUUID(); const controller = new AbortController();
@@ -67,12 +78,16 @@ app.get('/api/jobs/:id', (req, res) => {
 });
 app.post('/api/jobs/:id/cancel', (req, res) => { const job = jobs.get(req.params.id); job?.controller?.abort(); res.json({ ok: true }); });
 app.get('/api/train/info', (req, res) => { res.json(checkModalCli()); });
-app.get('/api/train/status', (req, res) => { res.json(getModalTrainingJob(req.query.trigger)); });
+app.get('/api/train/status', async (req, res) => { res.json({ ...getModalTrainingJob(req.query.trigger), projectId: (await db.state('training-project')).value }); });
 app.post('/api/train/start', async (req, res) => {
   try {
-    const { project, slots } = req.body;
-    if (!project || typeof project !== 'object') return res.status(400).json({ error: '프로젝트 정보가 필요합니다.' });
-    res.json(await startModalTraining({ project, slots }));
+    const found = typeof req.body?.projectId === 'string' ? await db.project(req.body.projectId) : null;
+    if (!found) return res.status(400).json({ error: '학습할 프로젝트를 찾을 수 없어요. 저장이 끝난 뒤 다시 시도해 주세요' });
+    const { slots, ...meta } = found.project;
+    const ready = await Promise.all(slots.filter(s => s.image && s.caption?.trim()).map(async s => ({ id: s.id, caption: s.caption.trim(), image: await withImageData(s.image) })));
+    const result = await startModalTraining({ project: { ...meta, reference: await withImageData(meta.reference) }, slots: ready });
+    await db.setState('training-project', found.project.id);
+    res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post('/api/train/cancel', (req, res) => { res.json(cancelModalTraining()); });
@@ -80,7 +95,7 @@ app.post('/api/train/deploy', async (req, res) => {
   try {
     const { file, project } = req.body || {};
     if (!project || typeof project !== 'object') return res.status(400).json({ error: '프로젝트 정보가 필요합니다.' });
-    const { metadata, path: _path, ...result } = await deployTrainedLora(file, project);
+    const { metadata, path: _path, ...result } = await deployTrainedLora(file, { ...project, reference: await withImageData(project.reference) });
     res.json(result);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });

@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { Check, ChevronsUpDown, Fingerprint, LayoutGrid, LoaderCircle, Rocket, Settings2, Sprout, Tags } from 'lucide-react';
 import { STEPS } from '../lib/steps.mjs';
+import { imageUrl } from '../lib/images.mjs';
 
 const ICONS = { Fingerprint, LayoutGrid, Tags, Sprout, Rocket };
 
@@ -20,7 +21,7 @@ export default function Sidebar({ project, status, running, open, onClose, onOpe
         <span className="brand-name">persona</span>
       </NavLink>
       <button type="button" className="project-switcher" onClick={onOpenProjects} aria-label={`프로젝트 전환, 현재 ${project.name}`}>
-        <span className="thumb">{project.reference ? <img src={project.reference.data} alt=""/> : (project.name.trim().slice(0, 1) || 'P')}</span>
+        <span className="thumb">{project.reference ? <img src={imageUrl(project.reference)} alt=""/> : (project.name.trim().slice(0, 1) || 'P')}</span>
         <strong>{project.name}</strong>
         <ChevronsUpDown size={16} aria-hidden="true"/>
       </button>

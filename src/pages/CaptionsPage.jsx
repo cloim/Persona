@@ -4,6 +4,7 @@ import { ArrowRight, CheckCheck, FileText, MoreHorizontal, RefreshCw, Settings2,
 import { captionFor } from '../lib/dataset.mjs';
 import { Button, Empty, Modal, Popover } from '../components/ui';
 import CaptionSettings from '../components/CaptionSettings';
+import { imageUrl } from '../lib/images.mjs';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
 
@@ -72,7 +73,7 @@ export default function CaptionsPage({ project, settings, updateSettings, update
     <div className="caption-list">
       {filtered.map(slot => <article className="caption-row" key={slot.id}>
         <button type="button" className="caption-thumb" onClick={() => openShot(slot.id, 'caption')} aria-label={`${slot.title} 이미지 상세`}>
-          <img src={slot.image.data} alt="" loading="lazy"/>
+          <img src={imageUrl(slot.image)} alt="" loading="lazy"/>
         </button>
         <div className="caption-body">
           <div className="caption-head">

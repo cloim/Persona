@@ -48,3 +48,6 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# 작업실 서버 DB (Persona server database)
+data/

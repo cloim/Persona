@@ -2,8 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { newProject, readiness, captionFor } from './lib/dataset.mjs';
-import { loadProjects, saveProject, deleteProject, getSettings, saveSettings, imageFromFile } from './lib/storage.mjs';
-import { download, validateBackup } from './lib/export.mjs';
+import { imageFromFile } from './lib/storage.mjs';
+import { download, validateBackup, importTrainingPackage } from './lib/export.mjs';
+import { externalizeImages, imageUrl, inlineImages } from './lib/images.mjs';
+import { discardBrowserStorage } from './lib/legacy-storage.mjs';
+import { mergeProject, sameProject } from './lib/merge.mjs';
 import { Button, Toast } from './components/ui';
 import SetupPage from './pages/SetupPage';
 import DatasetPage from './pages/DatasetPage';
@@ -16,15 +19,14 @@ import Sidebar, { StepTabBar } from './components/Sidebar';
 import Topbar from './components/Topbar';
 import ProjectsModal from './components/ProjectsModal';
 import InstallHelp from './components/InstallHelp';
-import { GOOGLE_RETURN_KEY } from './components/GoogleConnection';
 import './components/SelectControl/select-control.css';
 import './components/Modal/modal.css';
 import './styles.css';
 import { migrateTraining } from './lib/training.mjs';
 import { stepStatus, firstIncompleteStep } from './lib/steps.mjs';
-import { api } from './lib/api.mjs';
+import { api, CLIENT_ID } from './lib/api.mjs';
 import { captionImageData } from './lib/captions.mjs';
-import useTrainingJob, { trainingProjectId } from './hooks/useTrainingJob';
+import useTrainingJob from './hooks/useTrainingJob';
 
 const initialSettings = {
   provider: 'comfy',
@@ -40,6 +42,10 @@ const initialSettings = {
   captionApiKey: '',
   autoCaption: false,
 };
+const SECRET_SETTINGS = ['apiKey', 'captionApiKey'];
+const withoutSecrets = value => Object.fromEntries(Object.entries(value).filter(([key]) => !SECRET_SETTINGS.includes(key)));
+const byUpdated = list => [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+const upsertProject = (list, project) => byUpdated([project, ...list.filter(p => p.id !== project.id)]);
 
 function App() {
   const [projects, setProjects] = useState([]);
@@ -55,12 +61,10 @@ function App() {
   const [mobileNav, setMobileNav] = useState(false);
   const [selectedShot, setSelectedShot] = useState(null);
   const [generation, setGeneration] = useState(null);
-  const [google, setGoogle] = useState(null);
   const [captionTask, setCaptionTask] = useState(null);
   const captionAbort = useRef();
   const captionLock = useRef(false);
   const autoAttempted = useRef(new Set());
-  const googleRequest = useRef(null);
   const mainScroll = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
@@ -68,28 +72,16 @@ function App() {
   projectRef.current = project;
   const writeChain = useRef(Promise.resolve());
   const saveRevision = useRef(0);
+  // 서버에서 마지막으로 확인한 프로젝트와 리비전. 병합 기준이다
+  const synced = useRef(new Map());
+  const retryTimer = useRef(null);
+  const settingsTimer = useRef(null);
+  const [connected, setConnected] = useState(true);
+  // 서버에 프로젝트가 없어 화면에서 만든 기본 프로젝트. 손대기 전에는 저장하지 않는다
+  const pristine = useRef(null);
+  const draftProject = () => { const draft = newProject(); pristine.current = draft; return draft; };
   const notify = useCallback((message, error = false) => setToast({ id: ++toastSequence.current, message, error }), []);
   const { job, cliInfo, refresh: refreshJob, start: startTraining, cancel: cancelTraining } = useTrainingJob(notify, project?.trigger);
-
-  async function refreshGoogle() {
-    if (googleRequest.current) return googleRequest.current;
-    setGoogle(previous => ({ ...previous, checking: true, error: '' }));
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
-    googleRequest.current = (async () => {
-      try {
-        const status = await api('/api/google/status', undefined, { signal: controller.signal });
-        if (typeof status.configured !== 'boolean') throw new Error('Google 연결 응답을 확인하지 못했어요. 앱 접속 주소를 확인해 주세요');
-        setGoogle({ ...status, checking: false, error: '' });
-      } catch (error) {
-        setGoogle({ configured: null, user: null, checking: false, error: controller.signal.aborted ? '서버 응답이 지연되고 있어요. 네트워크 연결을 확인하고 다시 시도해 주세요' : error.message });
-      } finally {
-        clearTimeout(timer);
-        googleRequest.current = null;
-      }
-    })();
-    return googleRequest.current;
-  }
 
   const [installEvent, setInstallEvent] = useState(null);
   const [online, setOnline] = useState(navigator.onLine);
@@ -111,58 +103,162 @@ function App() {
     }
   }
 
+  function applySettings(value) {
+    if (value) setSettings(previous => ({ ...initialSettings, ...value, apiKey: previous.apiKey, captionApiKey: previous.captionApiKey }));
+  }
+
+  // 다른 화면이 바꾼 프로젝트를 반영한다. 아직 저장 전인 이 화면의 수정은 그 위에 다시 얹는다
+  function applyRemoteProject(remote, revision) {
+    const known = synced.current.get(remote.id);
+    if (known && known.revision >= revision) return;
+    synced.current.set(remote.id, { revision, project: remote });
+    const migrated = migrateTraining(remote);
+    setProjects(previous => upsertProject(previous, migrated));
+    setProject(previous => {
+      if (previous?.id !== remote.id) return previous;
+      if (!known || sameProject(known.project, previous)) return migrated;
+      return mergeProject(known.project, previous, remote);
+    });
+  }
+
+  function forgetProject(id) {
+    synced.current.delete(id);
+    setProjects(previous => previous.filter(p => p.id !== id));
+    if (projectRef.current?.id === id) {
+      const next = [...synced.current.values()].map(entry => migrateTraining(entry.project)).sort((a, b) => b.updatedAt - a.updatedAt)[0] || draftProject();
+      setProject(next);
+      notify('다른 화면에서 이 프로젝트를 삭제해 다른 프로젝트를 열었어요', true);
+    }
+  }
+
+  async function syncFromServer() {
+    const state = await api('/api/state');
+    const ids = new Set(state.projects.map(entry => entry.project.id));
+    for (const entry of state.projects) applyRemoteProject(entry.project, entry.revision);
+    for (const id of [...synced.current.keys()]) if (!ids.has(id)) forgetProject(id);
+    applySettings(state.settings.value);
+    return state;
+  }
+
+  // 같은 리비전일 때만 서버에 쓴다. 다른 화면의 변경과 겹치면 합친 뒤 다시 쓴다
+  async function persist(local) {
+    let entry = synced.current.get(local.id);
+    let next = local;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const { revision } = await api(`/api/projects/${encodeURIComponent(local.id)}`, { project: next, revision: entry?.revision ?? 0 }, { method: 'PUT' });
+        synced.current.set(local.id, { revision, project: next });
+        setProjects(previous => upsertProject(previous, next));
+        if (next !== local) setProject(previous => previous?.id === local.id ? mergeProject(local, previous, next) : previous);
+        return;
+      } catch (error) {
+        if (error.status === 409 && error.data?.project) {
+          next = mergeProject(entry?.project, next, error.data.project);
+          entry = { revision: error.data.revision, project: error.data.project };
+          synced.current.set(local.id, entry);
+          continue;
+        }
+        if (error.status === 410) { forgetProject(local.id); return; }
+        throw error;
+      }
+    }
+    throw new Error('다른 화면의 변경과 계속 겹치고 있어요. 잠시 후 다시 시도해 주세요');
+  }
+
+  // 대기 중인 저장을 바로 실행하고 끝날 때까지 기다린다
+  async function flush() {
+    const current = projectRef.current;
+    const base = current && synced.current.get(current.id);
+    if (current && current !== pristine.current && (!base || !sameProject(base.project, current))) writeChain.current = writeChain.current.catch(() => {}).then(() => persist(current));
+    await writeChain.current;
+  }
+
+  function scheduleRetry() {
+    if (retryTimer.current) return;
+    retryTimer.current = setTimeout(async () => {
+      retryTimer.current = null;
+      try { await flush(); setSaveState('saved'); } catch { setSaveState('error'); scheduleRetry(); }
+    }, 5000);
+  }
+
+  function rememberCurrent(id) {
+    api('/api/state/current-project', { value: id }, { method: 'PUT' }).catch(() => {});
+  }
+
   useEffect(() => {
-    Promise.all([loadProjects(), getSettings()]).then(([saved, savedSettings]) => {
-      const sorted = saved.map(migrateTraining).sort((a, b) => b.updatedAt - a.updatedAt);
-      setProjects(sorted);
-      setProject(sorted[0] || newProject());
-      if (savedSettings) setSettings({ ...initialSettings, ...savedSettings, apiKey: '', captionApiKey: '' });
-      setLoaded(true);
-    }).catch(() => setLoadError('브라우저 저장 공간에 접근할 수 없어요. 저장 공간 권한을 확인한 뒤 새로고침해 주세요'));
+    let cancelled = false;
+    (async () => {
+      discardBrowserStorage().catch(() => {});
+      try {
+        const state = await api('/api/state');
+        if (cancelled) return;
+        for (const entry of state.projects) synced.current.set(entry.project.id, { revision: entry.revision, project: entry.project });
+        const list = byUpdated(state.projects.map(entry => migrateTraining(entry.project)));
+        setProjects(list);
+        setProject(list.find(p => p.id === state.currentProject) || list[0] || draftProject());
+        applySettings(state.settings.value);
+        setLoaded(true);
+      } catch (error) {
+        setLoadError(`작업실 서버에서 프로젝트를 불러오지 못했어요 · ${error.message}`);
+      }
+    })();
     const install = e => { e.preventDefault(); setInstallEvent(e); };
-    const connection = () => { setOnline(navigator.onLine); if (navigator.onLine) refreshGoogle(); };
+    const connection = () => setOnline(navigator.onLine);
     const appInstalled = () => { setInstalled(true); setInstallEvent(null); setShowInstallHelp(false); };
-    const resume = () => { if (document.visibilityState === 'visible') refreshGoogle(); };
-    refreshGoogle();
     window.addEventListener('beforeinstallprompt', install);
     window.addEventListener('online', connection);
     window.addEventListener('offline', connection);
-    window.addEventListener('focus', resume);
-    document.addEventListener('visibilitychange', resume);
     window.addEventListener('appinstalled', appInstalled);
     if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
     return () => {
+      cancelled = true;
       window.removeEventListener('beforeinstallprompt', install);
       window.removeEventListener('online', connection);
       window.removeEventListener('offline', connection);
-      window.removeEventListener('focus', resume);
-      document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('appinstalled', appInstalled);
     };
   }, []);
 
-  // Google OAuth 콜백 결과 처리: /settings?google=... 로 돌아온 뒤 로그인을 시작한 경로로 복귀한다
+  // 다른 브라우저와 탭의 변경을 서버 알림으로 받는다
   useEffect(() => {
-    const result = new URLSearchParams(location.search).get('google');
-    if (!result) return;
-    notify(result === 'connected' ? 'Google 로그인과 Drive 연결을 완료했어요' : result === 'cancelled' ? 'Google 연결을 취소했어요' : 'Google 로그인 상태와 권한을 확인한 뒤 다시 시도해 주세요', result !== 'connected');
-    const back = sessionStorage.getItem(GOOGLE_RETURN_KEY);
-    sessionStorage.removeItem(GOOGLE_RETURN_KEY);
-    refreshGoogle();
-    navigate(back || '/settings', { replace: true });
-  }, [location.search]);
+    if (!loaded) return undefined;
+    const events = new EventSource('/api/events');
+    let opened = false;
+    events.onopen = () => {
+      setConnected(true);
+      if (opened) syncFromServer().then(() => flush()).then(() => setSaveState('saved')).catch(() => {});
+      opened = true;
+    };
+    events.onerror = () => setConnected(false);
+    events.onmessage = async message => {
+      let event;
+      try { event = JSON.parse(message.data); } catch { return; }
+      if (event.source === CLIENT_ID) return;
+      try {
+        if (event.type === 'project') {
+          if ((synced.current.get(event.id)?.revision ?? 0) >= event.revision) return;
+          const remote = await api(`/api/projects/${encodeURIComponent(event.id)}`);
+          applyRemoteProject(remote.project, remote.revision);
+        } else if (event.type === 'project-deleted') forgetProject(event.id);
+        else if (event.type === 'state' && event.key === 'settings') applySettings((await api('/api/state')).settings.value);
+      } catch {}
+    };
+    return () => events.close();
+  }, [loaded]);
 
   useEffect(() => {
-    if (!loaded || !project) return;
+    if (!loaded || !project || project === pristine.current) return;
+    const base = synced.current.get(project.id);
+    if (base && sameProject(base.project, project)) return;
     setSaveState('saving');
     const revision = ++saveRevision.current;
     const id = setTimeout(() => {
-      writeChain.current = writeChain.current.catch(() => {}).then(() => saveProject(project)).then(() => {
+      writeChain.current = writeChain.current.catch(() => {}).then(() => persist(project)).then(() => {
         if (saveRevision.current === revision) setSaveState('saved');
-        setProjects(prev => [project, ...prev.filter(p => p.id !== project.id)]);
-      }).catch(() => {
+      }).catch(error => {
         if (saveRevision.current === revision) setSaveState('error');
-        notify('저장 공간이 부족할 수 있어요. 프로젝트 백업을 내려받아 주세요', true);
+        if (!retryTimer.current) notify(`작업실 서버에 저장하지 못했어요. 연결되면 다시 저장해요 · ${error.message}`, true);
+        scheduleRetry();
       });
     }, 450);
     return () => clearTimeout(id);
@@ -188,7 +284,11 @@ function App() {
     return next;
   });
   const updateSlot = (id, patch) => updateProject(prev => ({ slots: prev.slots.map(s => s.id === id ? { ...s, ...('caption' in patch && !patch.captionSource ? { captionSource: 'manual' } : {}), ...patch } : s) }));
-  const updateSettings = next => { setSettings(next); saveSettings(next).catch(() => notify('연결 설정을 저장하지 못했어요', true)); };
+  const updateSettings = next => {
+    setSettings(next);
+    clearTimeout(settingsTimer.current);
+    settingsTimer.current = setTimeout(() => api('/api/state/settings', { value: withoutSecrets(next) }, { method: 'PUT' }).catch(() => notify('연결 설정을 저장하지 못했어요', true)), 400);
+  };
   const registerImage = async (id, fileOrImage, source = 'upload') => {
     const image = fileOrImage instanceof File ? await imageFromFile(fileOrImage) : fileOrImage;
     updateProject(prev => ({ slots: prev.slots.map(s => s.id === id ? { ...s, image: { ...image, source }, caption: s.caption || captionFor(prev, s), captionSource: 'guide', reviewed: false } : s) }));
@@ -211,7 +311,7 @@ function App() {
         if (abort.signal.aborted) break;
         setCaptionTask({ done, total: targets.length, slotId: slot.id });
         try {
-          const image = await captionImageData(slot.image.data);
+          const image = await captionImageData(imageUrl(slot.image));
           const result = await api('/api/caption', { settings, image, trigger: snapshot.trigger, style: snapshot.style, format: settings.captionFormat }, { signal: abort.signal });
           const current = projectRef.current, now = current.slots.find(s => s.id === slot.id);
           if (current.id !== snapshot.id || current.trigger !== snapshot.trigger || now?.image?.hash !== slot.image.hash || now.caption !== slot.caption || now.reviewed !== slot.reviewed) { skipped++; continue; }
@@ -231,7 +331,7 @@ function App() {
   // 학습 완료 결과를 현재 프로젝트의 LoRA 정보로 연결한다
   useEffect(() => {
     if (!loaded || !project) return;
-    const owner = trainingProjectId();
+    const owner = job.projectId;
     if (job.status === 'completed' && job.outputFile && (!job.trigger || job.trigger === project.trigger) && (!owner || owner === project.id) && project.lora?.file !== job.outputFile) {
       updateProject({ lora: { file: job.outputFile, size: job.outputSize, completedAt: job.completedAt || Date.now(), model: job.modelId } });
     }
@@ -239,38 +339,46 @@ function App() {
 
   async function importProject(restored) {
     if (generation || captionTask) throw Error('진행 중인 이미지 생성과 캡션 작성을 마친 뒤 불러와 주세요');
-    await writeChain.current.catch(() => {});
-    await saveProject(projectRef.current);
-    await saveProject(restored);
-    setProjects(previous => [restored, ...previous.filter(p => p.id !== restored.id)]);
-    setProject(restored);
+    await flush();
+    const stored = await externalizeImages(restored);
+    await persist(stored);
+    setProject(stored);
+    rememberCurrent(stored.id);
     setShowProjects(false);
     navigate('/');
   }
 
-  function backupProject(target) {
-    download(new Blob([JSON.stringify({ format: 'persona-project-v1', project: target }, null, 2)], { type: 'application/json' }), `${target.trigger || 'character'}-project.json`);
-    notify('이미지와 설정을 담은 프로젝트 백업을 내려받았어요');
+  async function backupProject(target) {
+    try {
+      const project = await inlineImages(target);
+      download(new Blob([JSON.stringify({ format: 'persona-project-v1', project }, null, 2)], { type: 'application/json' }), `${target.trigger || 'character'}-project.json`);
+      notify('이미지와 설정을 담은 프로젝트 백업을 내려받았어요');
+    } catch (error) { notify(error.message, true); }
   }
 
   async function importBackup(file) {
     try {
       if (file.size > 400 * 1024 * 1024) throw new Error('백업 파일은 400MB 이내로 선택해 주세요');
       const restored = validateBackup(JSON.parse(await file.text()));
-      if (generation || captionTask) throw new Error('이미지 생성이 끝나면 프로젝트를 가져와 주세요');
-      if (project) await saveProject(project);
-      await saveProject(restored);
-      setProject(restored);
-      setShowProjects(false);
-      navigate('/');
+      await importProject(restored);
       notify('프로젝트를 새 사본으로 가져왔어요');
+    } catch (error) { notify(error.message, true); }
+  }
+
+  async function importPackage(file) {
+    try {
+      if (file.size > 450 * 1024 * 1024) throw new Error('학습 ZIP은 450MB 이내로 선택해 주세요');
+      const result = await importTrainingPackage(await file.arrayBuffer(), imageFromFile);
+      await importProject(result.project);
+      notify(result.legacy ? '이미지와 캡션을 새 프로젝트로 불러왔어요. 캐릭터 설명, 스타일과 참조 이미지는 프로젝트 설정에서 보완해 주세요' : '학습 ZIP을 새 프로젝트로 불러왔어요');
     } catch (error) { notify(error.message, true); }
   }
 
   async function switchProject(target) {
     try {
-      await saveProject(project);
+      await flush();
       setProject(target);
+      rememberCurrent(target.id);
       setShowProjects(false);
       navigate('/');
     } catch { notify('현재 프로젝트를 저장한 뒤 전환해 주세요', true); }
@@ -278,19 +386,21 @@ function App() {
 
   async function createProject() {
     try {
-      await saveProject(project);
+      await flush();
       const next = newProject();
-      await saveProject(next);
+      await persist(next);
       setProject(next);
+      rememberCurrent(next.id);
       setShowProjects(false);
       navigate('/setup', { state: { focusName: true } });
-    } catch { notify('새 프로젝트를 저장할 공간을 확인해 주세요', true); }
+    } catch { notify('새 프로젝트를 작업실 서버에 저장하지 못했어요', true); }
   }
 
   async function removeProject(target) {
     try {
-      await writeChain.current;
-      await deleteProject(target.id);
+      await writeChain.current.catch(() => {});
+      await api(`/api/projects/${encodeURIComponent(target.id)}`, undefined, { method: 'DELETE' });
+      synced.current.delete(target.id);
       setProjects(prev => prev.filter(p => p.id !== target.id));
       notify('선택한 프로젝트를 삭제했어요');
       return true;
@@ -300,20 +410,20 @@ function App() {
     }
   }
 
-  if (!loaded) return <div className="boot"><div className="brand-mark"><img src="/logo-white.svg" alt="Persona"/></div><h1>Persona</h1><p>{loadError || '캐릭터 작업실을 준비하고 있어요'}</p>{loadError && <Button onClick={() => window.location.reload()}>새로고침</Button>}</div>;
+  if (!loaded) return <div className="boot"><div className="brand-mark"><img src="/logo-white.svg" alt="Persona"/></div><h1>Persona</h1><p>{loadError || '작업실 서버에서 프로젝트를 불러오고 있어요'}</p>{loadError && <Button onClick={() => window.location.reload()}>새로고침</Button>}</div>;
 
   const status = stepStatus(project, job);
   const running = job.status === 'running' || job.status === 'cancelling';
   const busy = !!generation || !!captionTask;
   const openShot = (id, tab = 'image') => setSelectedShot({ id, tab });
-  const trainingActions = { start: startTraining, cancel: cancelTraining, refresh: refreshJob };
-  const common = { project, settings, updateProject, updateSlot, updateSettings, notify, openShot, generation, setGeneration, projectRef, registerImage, google, refreshGoogle, captionTask, runCaptions, cancelCaptions: () => captionAbort.current?.abort(), importProject, job, cliInfo, trainingActions, status };
+  const trainingActions = { start: async target => { try { await flush(); } catch (error) { notify(error.message, true); return false; } return startTraining(target); }, cancel: cancelTraining, refresh: refreshJob };
+  const common = { project, settings, updateProject, updateSlot, updateSettings, notify, openShot, generation, setGeneration, projectRef, registerImage, captionTask, runCaptions, cancelCaptions: () => captionAbort.current?.abort(), importProject, job, cliInfo, trainingActions, status };
   const home = <Navigate to={firstIncompleteStep(status)} replace/>;
 
   return <div className="app-shell">
     <Sidebar project={project} status={status} running={running} open={mobileNav} onClose={() => setMobileNav(false)} onOpenProjects={() => { setMobileNav(false); setShowProjects(true); }}/>
     <div className="app-main">
-      <Topbar project={project} status={status} saveState={saveState} online={online} google={google} refreshGoogle={refreshGoogle} notify={notify} onMenu={() => setMobileNav(true)} installed={installed} installEvent={installEvent} installing={installing} installApp={installApp}/>
+      <Topbar project={project} status={status} saveState={saveState} online={online && connected} notify={notify} onMenu={() => setMobileNav(true)} installed={installed} installEvent={installEvent} installing={installing} installApp={installApp}/>
       <main className="page-scroll" ref={mainScroll}>
         <Routes>
           <Route path="/setup" element={<SetupPage {...common}/>}/>
@@ -330,11 +440,14 @@ function App() {
       </main>
     </div>
     <StepTabBar status={status} running={running}/>
-    <ProjectsModal isOpen={showProjects} onClose={() => setShowProjects(false)} project={project} projects={projects} busy={busy} google={google} notify={notify} onSwitch={switchProject} onCreate={createProject} onDelete={removeProject} onBackup={backupProject} onImportFile={importBackup} importProject={importProject}/>
+    <ProjectsModal isOpen={showProjects} onClose={() => setShowProjects(false)} project={project} projects={projects} busy={busy} onSwitch={switchProject} onCreate={createProject} onDelete={removeProject} onBackup={backupProject} onImportFile={importBackup} onImportPackage={importPackage}/>
     {selectedShot && <ShotEditor {...common} id={selectedShot.id} tab={selectedShot.tab} onClose={() => setSelectedShot(null)}/>}
     {toast && <Toast notification={toast} onClose={closeToast}/>}
     {showInstallHelp && <InstallHelp onClose={() => setShowInstallHelp(false)} notify={notify}/>}
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<BrowserRouter><App/></BrowserRouter>);
+// 개발 중 핫 업데이트가 이 파일을 다시 실행해도 루트를 하나만 둔다.
+// 루트가 둘이면 이전 코드의 앱이 남아 서버 알림을 받고 따로 저장한다
+const root = globalThis.__personaRoot ??= createRoot(document.getElementById('root'));
+root.render(<BrowserRouter><App/></BrowserRouter>);

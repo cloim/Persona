@@ -7,6 +7,7 @@ import SquareCropper from './SquareCropper';
 import { captionFor, promptFor } from '../lib/dataset.mjs';
 import { clampSquareCrop, initialSquareCrop } from '../lib/crop.mjs';
 import { imageFromData } from '../lib/storage.mjs';
+import { imageUrl } from '../lib/images.mjs';
 import { download, copyText } from '../lib/export.mjs';
 import { api } from '../lib/api.mjs';
 
@@ -67,7 +68,7 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
     setGeneration({ slotId: id, message: '생성을 시작하고 있어요', jobId: null });
     let jobId;
     try {
-      const job = await api('/api/generate', { settings, prompt, reference: project.reference?.data });
+      const job = await api('/api/generate', { settings, prompt, referenceHash: project.reference?.hash });
       jobId = job.id;
       setGeneration({ slotId: id, message: '이미지 생성 중', jobId });
       while (true) {
@@ -102,7 +103,7 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
     setUploading(true);
     try {
       const img = new Image();
-      img.src = slot.image.data;
+      img.src = imageUrl(slot.image);
       await img.decode();
       const rect = clampSquareCrop(cropArea, img.width, img.height);
       const canvas = document.createElement('canvas');
@@ -139,8 +140,8 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
         <div className={`editor-preview${slot.image ? '' : ' no-image'}`} onDragOver={e => { if (!cropping) e.preventDefault(); }} onDrop={e => { if (cropping) return; e.preventDefault(); upload(e.dataTransfer.files[0]); }}>
           {slot.image
             ? (cropping
-              ? <SquareCropper src={slot.image.data} width={slot.image.width} height={slot.image.height} crop={cropArea} onChange={setCropArea} alt={slot.title}/>
-              : <img src={slot.image.data} alt={slot.title}/>)
+              ? <SquareCropper src={imageUrl(slot.image)} width={slot.image.width} height={slot.image.height} crop={cropArea} onChange={setCropArea} alt={slot.title}/>
+              : <img src={imageUrl(slot.image)} alt={slot.title}/>)
             : <>
               <Pose group={slot.group} index={Number(id.split('-')[1])} view={slot.view}/>
               <div className="editor-empty"><ImagePlus size={24}/><strong>이 모습을 담아 주세요</strong><span>{slot.tip}</span></div>
@@ -160,7 +161,7 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
             <div className="inline-actions">
               <Button busy={uploading} disabled={generating} icon={Upload} onClick={() => input.current.click()}>{slot.image ? '이미지 교체' : '이미지 업로드'}</Button>
               {slot.image && !cropping && <Button icon={Crop} disabled={generating || uploading} onClick={startCrop}>1:1 자르기</Button>}
-              {slot.image && <Button variant="ghost" icon={Download} onClick={async () => download(await (await fetch(slot.image.data)).blob(), slot.image.name)}>원본 저장</Button>}
+              {slot.image && <Button variant="ghost" icon={Download} onClick={async () => download(await (await fetch(imageUrl(slot.image))).blob(), slot.image.name)}>원본 저장</Button>}
               {slot.image && <button type="button" className="icon-button danger" aria-label="등록 이미지 삭제" data-tooltip="이미지 삭제" onClick={() => setRemove(true)}><Trash2 size={18}/></button>}
             </div>
             <input ref={input} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={e => upload(e.target.files[0])}/>

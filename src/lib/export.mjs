@@ -1,23 +1,27 @@
 import JSZip from 'jszip';
 import { readiness, newProject, VALID_GROUPS, VALID_SIZES } from './dataset.mjs';
 import { trainingConfig, TRAINING_MODELS, migrateTraining, defaultTraining, trainingTarget } from './training.mjs';
+import { imageBlob, imageDataUrl } from './images.mjs';
 
 export function safeName(value) { return value.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'character'; }
 export function download(blob, name) {
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
-export async function exportDataset(project, options = {}) {
+export async function exportDataset(project) {
   if (!readiness(project).ready) throw new Error('모든 이미지와 캡션을 확인한 뒤 학습 ZIP을 내보내 주세요');
   const config = trainingConfig(project);
   const zip = new JSZip();
-  project.slots.forEach((slot, index) => {
+  for (const [index, slot] of project.slots.entries()) {
     const ext = slot.image.type.split('/')[1].replace('jpeg', 'jpg');
     const name = `${safeName(project.trigger)}_${String(index + 1).padStart(3, '0')}`;
-    zip.file(`dataset/${name}.${ext}`, slot.image.data.split(',')[1], { base64: true });
+    if (slot.image.data) zip.file(`dataset/${name}.${ext}`, slot.image.data.split(',')[1], { base64: true });
+    else zip.file(`dataset/${name}.${ext}`, await (await imageBlob(slot.image)).arrayBuffer());
     zip.file(`dataset/${name}.txt`, slot.caption.trim() + '\n');
-  });
+  }
+  // 참조 이미지는 manifest에 직접 담아 ZIP 하나로 프로젝트를 되살릴 수 있게 한다
+  const reference = project.reference && { ...project.reference, data: await imageDataUrl(project.reference) };
   zip.file('train.yaml', JSON.stringify(config, null, 2) + '\n');
-  zip.file('manifest.json', JSON.stringify({ version: 2, name: project.name, trigger: project.trigger, model: project.model, identity: project.identity, style: project.style, reference: project.reference, training: project.training, previousTraining: project.previousTraining, exportedAt: new Date().toISOString(), count: project.slots.length, shots: project.slots.map(({ image, ...s }) => ({ ...s, image: { name: image.name, width: image.width, height: image.height, hash: image.hash } })) }, null, 2));
+  zip.file('manifest.json', JSON.stringify({ version: 2, name: project.name, trigger: project.trigger, model: project.model, identity: project.identity, style: project.style, reference, training: project.training, previousTraining: project.previousTraining, exportedAt: new Date().toISOString(), count: project.slots.length, shots: project.slots.map(({ image, ...s }) => ({ ...s, image: { name: image.name, width: image.width, height: image.height, hash: image.hash } })) }, null, 2));
   zip.file('README.txt', 'Persona 학습 데이터셋 패키지\n\n' +
     '1. Modal CLI로 클라우드 학습:\n' +
     (project.model === 'krea2'
@@ -32,7 +36,9 @@ export function validateBackup(data) {
   if (!data || !['persona-project-v1', 'personas-project-v1'].includes(data.format) || !data.project || !VALID_SIZES.includes(data.project.size)) throw new Error('Persona 프로젝트 백업 파일을 선택해 주세요');
   const p = data.project;
   if (typeof p.name !== 'string' || typeof p.trigger !== 'string' || typeof p.identity !== 'string' || !['illustration','anime','photo'].includes(p.style) || !Array.isArray(p.slots) || p.slots.length !== p.size || ![...TRAINING_MODELS.map(m => m.id), 'sdxl', 'sd15'].includes(p.model) || !p.training || typeof p.training.checkpoint !== 'string') throw new Error('프로젝트 데이터 형식을 확인해 주세요');
-  const validImage = image => typeof image.data === 'string' && ['image/png','image/jpeg','image/webp'].includes(image.type) && image.data.startsWith(`data:${image.type};base64,`) && /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(image.data) && Number.isFinite(image.width) && image.width > 0 && Number.isFinite(image.height) && image.height > 0 && typeof image.name === 'string' && /^[a-f0-9]{64}$/.test(image.hash);
+  // 백업 파일의 이미지는 데이터를 직접 담고, 서버에 올린 이미지는 해시로만 가리킨다
+  const validData = image => image.data === undefined || (typeof image.data === 'string' && image.data.startsWith(`data:${image.type};base64,`) && /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(image.data));
+  const validImage = image => ['image/png','image/jpeg','image/webp'].includes(image.type) && validData(image) && Number.isFinite(image.width) && image.width > 0 && Number.isFinite(image.height) && image.height > 0 && typeof image.name === 'string' && /^[a-f0-9]{64}$/.test(image.hash);
   for (const s of p.slots) {
     if (typeof s.id !== 'string' || !VALID_GROUPS.includes(s.group) || !['title','view','expression','light','caption','prompt'].every(k => typeof s[k] === 'string') || (s.outfit !== undefined && typeof s.outfit !== 'string')) throw new Error('이미지 슬롯 정보가 올바르지 않아요');
     if (s.image && !validImage(s.image)) throw new Error('백업 이미지 정보를 확인해 주세요');
