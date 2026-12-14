@@ -1,30 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Copy, Download, FolderOpen, LogIn, PackageOpen, RefreshCw, UploadCloud } from 'lucide-react';
+import { ArrowRight, Copy, Download, PackageOpen, RefreshCw } from 'lucide-react';
 import { Button, Empty } from '../components/ui';
 import { readiness } from '../lib/dataset.mjs';
-import { uploadTrainingPackage } from '../lib/drive.mjs';
 import { exportDataset, download, safeName, copyText } from '../lib/export.mjs';
 import { TRAINING_MODELS, trainingValid } from '../lib/training.mjs';
-import { startGoogleLogin } from '../components/GoogleConnection';
 import { api } from '../lib/api.mjs';
 
-export default function DeployPage({ project, updateProject, google, notify }) {
-  const [upload, setUpload] = useState(null);
-  const [controller, setController] = useState(null);
+export default function DeployPage({ project, updateProject, notify }) {
   const [busyExport, setBusyExport] = useState(false);
-  const [loginBusy, setLoginBusy] = useState(false);
   const [deploying, setDeploying] = useState(false);
-  const active = useRef(null);
   const deployAttempt = useRef('');
   const progress = readiness(project);
   const lora = project.lora;
-  const last = project.cloudPackage;
   const exportReady = progress.ready && trainingValid(project);
   const modelLabel = lora && (TRAINING_MODELS.find(m => m.id === lora.model)?.label || lora.model);
   const examplePrompt = `${project.trigger}, a portrait in soft daylight`;
 
-  useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (!project?.lora?.file && project?.trigger) {
       api(`/api/train/status?trigger=${encodeURIComponent(project.trigger)}`)
@@ -67,11 +59,6 @@ export default function DeployPage({ project, updateProject, google, notify }) {
     deployAttempt.current = key;
     deployToComfy();
   }, [project.id, lora?.file, lora?.deployed?.previewHash, referenceHash]);
-  useEffect(() => {
-    const warn = e => { if (upload) { e.preventDefault(); e.returnValue = ''; } };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [upload]);
 
   async function copy(text, message) {
     notify(await copyText(text) ? message : '직접 선택해 복사해 주세요', false);
@@ -87,29 +74,6 @@ export default function DeployPage({ project, updateProject, google, notify }) {
     } finally {
       setBusyExport(false);
     }
-  }
-
-  async function save() {
-    const sourceId = project.id, abort = new AbortController();
-    active.current = abort;
-    setController(abort);
-    setUpload({ label: 'Drive 저장 준비 중', percent: 0 });
-    try {
-      const result = await uploadTrainingPackage(project, setUpload, abort.signal);
-      updateProject(current => current.id === sourceId ? { cloudPackage: result } : {});
-      notify('프로젝트 데이터셋을 Drive에 안전하게 저장했어요');
-    } catch (error) {
-      notify(abort.signal.aborted ? 'Drive 저장을 중단했어요. 로컬 프로젝트는 그대로 유지돼요' : error.message, true);
-    } finally {
-      active.current = null;
-      setUpload(null);
-      setController(null);
-    }
-  }
-
-  async function login() {
-    setLoginBusy(true);
-    if (!await startGoogleLogin(notify)) setLoginBusy(false);
   }
 
   return <div className="page deploy-page">
@@ -148,30 +112,14 @@ export default function DeployPage({ project, updateProject, google, notify }) {
     </section>
 
     <section className="card">
-      <h2 className="card-title">데이터셋과 보관</h2>
+      <h2 className="card-title">데이터셋 내보내기</h2>
       <div className="deploy-block">
         <div>
           <strong>데이터셋 ZIP</strong>
-          <p className="card-note">이미지, 캡션, train.yaml을 한 번에 담아요</p>
+          <p className="card-note">이미지, 캡션, train.yaml을 한 번에 담아요 · 프로젝트 가져오기에서 이 ZIP으로 프로젝트를 다시 만들 수 있어요</p>
           {!exportReady && <p className="card-note">이미지 등록과 캡션 확인을 마치면 내려받을 수 있어요</p>}
         </div>
         <Button icon={Download} busy={busyExport} disabled={!exportReady} onClick={exportAll}>데이터셋 ZIP 다운로드</Button>
-      </div>
-      <div className="deploy-block">
-        <div>
-          <strong>Google Drive</strong>
-          <p className="card-note">Drive의 Persona Studio 폴더 아래 매번 새 패키지를 만들어요 · 기존 파일은 덮어쓰지 않아요</p>
-          {google?.user && !progress.ready && <p className="card-note">이미지 등록과 캡션 확인을 마치면 저장할 수 있어요</p>}
-          {upload && <div className="progress-block" role="status"><span>{upload.label} · {upload.percent}%</span><div className="progress-track"><i style={{ width: `${upload.percent}%` }}/></div></div>}
-          {last && <p className="card-note">마지막 저장 {last.email} · {new Date(last.uploadedAt).toLocaleString('ko-KR')}</p>}
-        </div>
-        <div className="inline-actions">
-          {google?.user ? <>
-            <Button variant="primary" icon={UploadCloud} busy={!!upload} disabled={!progress.ready} onClick={save}>Drive에 저장</Button>
-            {upload && <Button onClick={() => controller?.abort()}>중단</Button>}
-            {last && <a className="button" href={last.folderUrl} target="_blank" rel="noreferrer"><FolderOpen size={16}/>Drive 폴더 열기</a>}
-          </> : <Button icon={LogIn} busy={loginBusy} disabled={google?.configured !== true} onClick={login}>Google 로그인</Button>}
-        </div>
       </div>
     </section>
   </div>;
