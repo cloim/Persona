@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ImagePlus, Images, LoaderCircle, Plus, TriangleAlert, Upload } from 'lucide-react';
+import { FolderOpen, ImagePlus, Images, LoaderCircle, Plus, TriangleAlert, Upload } from 'lucide-react';
 import { PRESETS, GROUPS, groupInfo, readiness, resizeSlots } from '../lib/dataset.mjs';
 import { Button, SelectControl, Modal, Empty } from '../components/ui';
 import Pose from '../components/Pose';
@@ -11,7 +11,7 @@ const STATUS_FILTERS = [
   { key: 'filled', label: '등록됨' },
 ];
 
-export default function DatasetPage({ project, updateProject, openShot, registerImage, notify, generation }) {
+export default function DatasetPage({ project, updateProject, openShot, registerImage, notify, generation, onPickFromSources }) {
   const [group, setGroup] = useState('all');
   const [status, setStatus] = useState('all');
   const [pendingSize, setPendingSize] = useState(null);
@@ -50,7 +50,7 @@ export default function DatasetPage({ project, updateProject, openShot, register
 
   function resetFilters() { setGroup('all'); setStatus('all'); }
 
-  return <div className="page dataset-page">
+  return <div className="subpage dataset-page">
     <div className="toolbar" role="toolbar" aria-label="이미지셋 도구">
       <div className="segmented" role="group" aria-label="이미지 상태">
         {STATUS_FILTERS.map(f => <button type="button" key={f.key} className={status === f.key ? 'active' : ''} aria-pressed={status === f.key} onClick={() => setStatus(f.key)}>{f.label}</button>)}
@@ -69,6 +69,7 @@ export default function DatasetPage({ project, updateProject, openShot, register
           {!PRESETS.some(p => p.value === project.size) && <option value={project.size}>{project.size}장 · 기존 구성</option>}
           {PRESETS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
         </SelectControl>
+        {onPickFromSources && <Button icon={FolderOpen} disabled={busy || !!generation || progress.complete} onClick={onPickFromSources}>보관함에서 가져오기</Button>}
         <Button variant="primary" icon={Upload} busy={busy} disabled={!!generation || progress.complete} onClick={() => input.current.click()}>이미지 추가</Button>
         <input ref={input} hidden multiple type="file" accept="image/png,image/jpeg,image/webp" onChange={e => bulkUpload(e.target.files)}/>
       </div>

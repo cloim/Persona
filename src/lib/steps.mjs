@@ -2,6 +2,14 @@ import { readiness } from './dataset.mjs';
 
 export const TRIGGER_PATTERN = /^[a-zA-Z0-9_-]{2,64}$/;
 
+export const NAV_ITEMS = [
+  { key: 'projects', path: '/projects', label: '프로젝트', short: '프로젝트', icon: 'FolderKanban' },
+  { key: 'training', path: '/training', label: '학습', short: '학습', icon: 'Sprout' },
+  { key: 'models', path: '/models', label: '모델', short: '모델', icon: 'Box' },
+  { key: 'sources', path: '/sources', label: '소스 보관함', short: '보관함', icon: 'Images' },
+  { key: 'settings', path: '/settings', label: '설정', short: '설정', icon: 'Settings2' },
+];
+
 export const STEPS = [
   { key: 'setup', path: '/setup', label: '프로젝트 설정', short: '설정', icon: 'Fingerprint' },
   { key: 'dataset', path: '/dataset', label: '이미지셋', short: '이미지', icon: 'LayoutGrid' },

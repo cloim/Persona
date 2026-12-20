@@ -14,7 +14,7 @@ export default function useTrainingJob(notify, trigger) {
   const apply = useCallback(next => {
     const before = previous.current;
     previous.current = next.status;
-    if (isActive(before) && next.status === 'completed') notifyRef.current('Modal 클라우드 학습이 완료됐어요. LoRA 파일을 배포 단계에서 내려받을 수 있어요');
+    if (isActive(before) && next.status === 'completed') notifyRef.current('Modal 클라우드 학습이 완료됐어요. 모델 메뉴에서 LoRA를 확인할 수 있어요');
     else if (isActive(before) && next.status === 'failed') notifyRef.current('학습 실행 중 오류가 발생했어요. 로그를 확인해 주세요', true);
     setJob(next);
   }, []);

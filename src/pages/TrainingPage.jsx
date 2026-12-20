@@ -1,43 +1,62 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Check, CheckCheck, CheckCircle2, Copy, LoaderCircle, RefreshCw, Square, Terminal, TriangleAlert, Zap } from 'lucide-react';
-import { Button, Field, Modal, SelectControl } from '../components/ui';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowRight, Check, CheckCheck, CheckCircle2, Copy, FolderKanban, LoaderCircle, RefreshCw, Square, Terminal, TriangleAlert, Zap } from 'lucide-react';
+import { Button, Empty, Field, Modal, SelectControl } from '../components/ui';
 import { readiness } from '../lib/dataset.mjs';
 import { TRAINING_MODELS, trainingModel, selectTrainingModel, trainingValid } from '../lib/training.mjs';
 import { copyText, safeName } from '../lib/export.mjs';
 import { TRIGGER_PATTERN, trainingPercent } from '../lib/steps.mjs';
 
-export default function TrainingPage({ project, updateProject, notify, job, cliInfo, trainingActions }) {
+export default function TrainingPage({
+  projects,
+  project: activeProject,
+  onSelectProjectById,
+  updateProject,
+  notify,
+  job,
+  cliInfo,
+  trainingActions,
+}) {
   const navigate = useNavigate();
-  const progress = readiness(project);
-  const profile = trainingModel(project.model);
-  const t = project.training || {};
-  const valid = trainingValid(project);
-  const isRunning = job.status === 'running' || job.status === 'cancelling';
+  const [searchParams, setSearchParams] = useSearchParams();
   const [starting, setStarting] = useState(false);
   const [retrain, setRetrain] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const terminal = useRef(null);
-  const change = patch => updateProject({ training: { ...project.training, ...patch } });
-  const percent = trainingPercent(project, job);
-  const totalSteps = job.steps || t.steps;
 
-  const checks = [
-    { label: '이미지 등록', value: `${progress.filled} / ${progress.total}장`, done: progress.complete, to: '/dataset' },
-    { label: '캡션 확인', value: `${progress.reviewed} / ${progress.total}장`, done: progress.reviewed === progress.total, to: '/captions' },
-    { label: '트리거 단어', value: project.trigger || '미입력', done: TRIGGER_PATTERN.test(project.trigger), to: '/setup' },
-  ];
+  const isRunning = job.status === 'running' || job.status === 'cancelling';
+  const queryProjectId = searchParams.get('project');
 
-  const finished = !retrain && !isRunning && (
-    job.status === 'completed' && job.trigger === project.trigger
-      ? { file: job.outputFile, size: job.outputSize }
-      : project.lora?.file ? { file: project.lora.file, size: project.lora.size } : null
-  );
-  const failed = !isRunning && !finished && job.status === 'failed';
-  const lastLog = job.logs?.length ? job.logs[job.logs.length - 1] : '';
+  // 준비 완료 프로젝트가 우선 선택되도록 정렬
+  const orderedProjects = useMemo(() => {
+    return [...projects].sort((a, b) => {
+      const aReady = readiness(a).ready ? 1 : 0;
+      const bReady = readiness(b).ready ? 1 : 0;
+      if (aReady !== bReady) return bReady - aReady;
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+  }, [projects]);
 
+  const runningProject = useMemo(() => {
+    if (!isRunning) return null;
+    return projects.find(p => p.id === job.projectId)
+      || projects.find(p => job.trigger && p.trigger === job.trigger)
+      || null;
+  }, [isRunning, projects, job.projectId, job.trigger]);
+
+  const targetId = queryProjectId || runningProject?.id || activeProject?.id || orderedProjects[0]?.id || '';
+
+  useEffect(() => {
+    if (targetId && activeProject?.id !== targetId && projects.some(p => p.id === targetId)) {
+      onSelectProjectById(targetId);
+    }
+  }, [targetId, activeProject?.id, projects, onSelectProjectById]);
+
+  const project = projects.find(p => p.id === targetId) || activeProject || orderedProjects[0] || null;
+
+  useEffect(() => { setRetrain(false); }, [project?.id]);
   useEffect(() => { if (isRunning) setLogOpen(true); }, [isRunning]);
 
   // 터미널 내부 자동 스크롤. 사용자가 위로 올려 과거 로그를 보는 중이면 간섭하지 않는다
@@ -51,7 +70,48 @@ export default function TrainingPage({ project, updateProject, notify, job, cliI
     }
   }, [job.logs, logOpen]);
 
+  if (!project) {
+    return <div className="page">
+      <Empty icon={FolderKanban} title="학습할 프로젝트가 아직 없어요">
+        <Link className="button primary" to="/projects">프로젝트 만들기</Link>
+      </Empty>
+    </div>;
+  }
+
+  const progress = readiness(project);
+  const profile = trainingModel(project.model);
+  const t = project.training || {};
+  const valid = trainingValid(project);
+  const isJobForSelected = isRunning && (
+    (job.projectId && job.projectId === project.id)
+    || (!job.projectId && job.trigger && job.trigger === project.trigger)
+    || job.isExternal
+  );
+  const change = patch => updateProject({ training: { ...project.training, ...patch } });
+  const percent = trainingPercent(runningProject || project, job);
+  const totalSteps = job.steps || t.steps;
+
+  const checks = [
+    { label: '이미지 등록', value: `${progress.filled} / ${progress.total}장`, done: progress.complete, to: `/projects/${encodeURIComponent(project.id)}` },
+    { label: '캡션 확인', value: `${progress.reviewed} / ${progress.total}장`, done: progress.reviewed === progress.total, to: `/projects/${encodeURIComponent(project.id)}?tab=captions` },
+    { label: '트리거 단어', value: project.trigger || '미입력', done: TRIGGER_PATTERN.test(project.trigger), to: `/projects/${encodeURIComponent(project.id)}?tab=info` },
+  ];
+
+  const finished = !retrain && !isJobForSelected && (
+    job.status === 'completed' && job.trigger === project.trigger
+      ? { file: job.outputFile, size: job.outputSize }
+      : project.lora?.file ? { file: project.lora.file, size: project.lora.size } : null
+  );
+  const failed = !isRunning && !finished && job.status === 'failed' && (!job.trigger || job.trigger === project.trigger);
+  const lastLog = job.logs?.length ? job.logs[job.logs.length - 1] : '';
+
+  function selectProject(id) {
+    setSearchParams({ project: id }, { replace: true });
+    onSelectProjectById(id);
+  }
+
   async function handleStartTraining() {
+    if (isRunning) return notify('진행 중인 학습이 끝난 뒤 새 학습을 시작해 주세요', true);
     if (!progress.ready) return notify('모든 슬롯의 이미지 등록과 캡션 확인을 완료해야 학습을 시작할 수 있어요', true);
     if (!valid) return notify('학습 설정값을 올바르게 입력해 주세요', true);
     setStarting(true);
@@ -67,6 +127,7 @@ export default function TrainingPage({ project, updateProject, notify, job, cliI
   const cliCommand = isKrea2
     ? `modal run ${scriptFile} --name ${charaName} --dataset-dir ./dataset_${charaName} --trigger-word "${project.trigger}" --epochs ${epochs} --rank ${t.rank || 32}`
     : `modal run ${scriptFile} --dataset-dir ./dataset_${charaName} --trigger "${project.trigger}" --model ${project.model} --steps ${t.steps || 1000} --rank ${t.rank || 8}`;
+
   async function copyCliCommand() {
     if (await copyText(cliCommand)) {
       setCopied(true);
@@ -77,14 +138,37 @@ export default function TrainingPage({ project, updateProject, notify, job, cliI
 
   return <div className="page training-page">
     <div className="training-main">
+      <section className="card">
+        <div className="section-row">
+          <h2 className="card-title">학습 대상 프로젝트</h2>
+          <Link className="text-link" to={`/projects/${encodeURIComponent(project.id)}`}>데이터 구성 열기<ArrowRight size={14}/></Link>
+        </div>
+        <div className="training-project-picker">
+          <SelectControl aria-label="학습 프로젝트 선택" value={project.id} onChange={e => selectProject(e.target.value)}>
+            {orderedProjects.map(p => {
+              const r = readiness(p);
+              const tag = p.lora?.file ? '학습 완료' : r.ready ? '준비 완료' : `${r.filled}/${r.total}장`;
+              return <option key={p.id} value={p.id}>{p.name} ({p.trigger || '트리거 없음'}) · {tag}</option>;
+            })}
+          </SelectControl>
+        </div>
+      </section>
+
       <section className="card run-card" aria-live="polite">
         <div className="section-row">
-          <h2 className="card-title">학습 실행</h2>
+          <h2 className="card-title">학습 실행 및 상태</h2>
           {cliInfo?.available && <span className="badge green">Modal 준비됨 ({cliInfo.profile || 'active'})</span>}
         </div>
 
         {isRunning && <div className="run-state">
-          <p className="run-status"><LoaderCircle size={18} className="spin"/>{job.status === 'cancelling' ? '학습을 중단하고 있어요' : job.isExternal ? `외부 수동 실행 감지됨 (${job.id})` : 'Modal A10G 클라우드에서 학습 중이에요'}</p>
+          <p className="run-status">
+            <LoaderCircle size={18} className="spin"/>
+            {job.status === 'cancelling'
+              ? '학습을 중단하고 있어요'
+              : job.isExternal
+                ? `외부 수동 실행 감지됨 (${job.id})`
+                : `${runningProject?.name || job.trigger || project.name} · Modal A10G 클라우드에서 학습 중이에요`}
+          </p>
           <div className="progress-track large" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><i style={{ width: `${percent}%` }}/></div>
           <div className="run-metrics">
             <span>{job.currentStep || 0} / {totalSteps} 스텝 ({percent}%)</span>
@@ -93,16 +177,16 @@ export default function TrainingPage({ project, updateProject, notify, job, cliI
           </div>
         </div>}
 
-        {finished && <div className="run-state">
+        {!isRunning && finished && <div className="run-state">
           <p className="run-status success"><CheckCircle2 size={18}/>학습을 마쳤어요</p>
           <p className="card-note">{finished.file || `${project.trigger}_lora.safetensors`}{finished.size ? ` · ${(finished.size / 1024 / 1024).toFixed(1)} MB` : ''}</p>
           <div className="inline-actions">
-            <Button variant="primary" icon={ArrowRight} onClick={() => navigate('/deploy')}>배포로 이동</Button>
+            <Button variant="primary" icon={ArrowRight} onClick={() => navigate('/models')}>모델 관리로 이동</Button>
             <Button onClick={() => setRetrain(true)}>다시 학습</Button>
           </div>
         </div>}
 
-        {failed && <div className="run-state">
+        {!isRunning && failed && <div className="run-state">
           <p className="run-status danger"><TriangleAlert size={18}/>학습이 실패했어요</p>
           {lastLog && <p className="error-summary">{lastLog}</p>}
           <div className="inline-actions">

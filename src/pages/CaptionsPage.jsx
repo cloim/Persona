@@ -15,7 +15,7 @@ function sourceLabel(slot) {
   return '가이드 초안';
 }
 
-export default function CaptionsPage({ project, settings, updateSettings, updateProject, updateSlot, openShot, notify, captionTask, runCaptions, cancelCaptions }) {
+export default function CaptionsPage({ project, settings, updateSettings, updateProject, updateSlot, openShot, notify, captionTask, runCaptions, cancelCaptions, onGoDataset, onGoTraining }) {
   const navigate = useNavigate();
   const [filter, setFilter] = useState('review');
   const [confirm, setConfirm] = useState(false);
@@ -51,7 +51,7 @@ export default function CaptionsPage({ project, settings, updateSettings, update
     if (next) areas.current[next.id]?.focus();
   }
 
-  return <div className="page captions-page">
+  return <div className="subpage captions-page">
     <div className="toolbar" role="toolbar" aria-label="캡션 도구">
       <div className="segmented" role="group" aria-label="캡션 상태">
         {filters.map(f => <button type="button" key={f.key} className={filter === f.key ? 'active' : ''} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)}>{f.label} {f.count}</button>)}
@@ -91,9 +91,13 @@ export default function CaptionsPage({ project, settings, updateSettings, update
         </div>
       </article>)}
       {!filtered.length && (!images.length
-        ? <Empty icon={FileText} title="이미지셋에서 이미지를 등록해 주세요"><Link className="button primary" to="/dataset">이미지셋으로<ArrowRight size={16}/></Link></Empty>
+        ? <Empty icon={FileText} title="이미지셋에서 이미지를 등록해 주세요">
+            {onGoDataset
+              ? <Button variant="primary" onClick={onGoDataset}>이미지셋으로<ArrowRight size={16}/></Button>
+              : <Link className="button primary" to="/projects">프로젝트로<ArrowRight size={16}/></Link>}
+          </Empty>
         : filter === 'review'
-          ? <Empty icon={CheckCheck} title="확인할 캡션이 없어요"><Button variant="primary" onClick={() => navigate('/training')}>학습으로<ArrowRight size={16}/></Button></Empty>
+          ? <Empty icon={CheckCheck} title="확인할 캡션이 없어요"><Button variant="primary" onClick={() => onGoTraining ? onGoTraining() : navigate('/training')}>학습으로<ArrowRight size={16}/></Button></Empty>
           : <Empty icon={FileText} title="해당하는 캡션이 없어요"><Button onClick={() => setFilter('all')}>전체 보기</Button></Empty>)}
     </div>
 

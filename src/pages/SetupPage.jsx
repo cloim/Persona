@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ImagePlus, RefreshCw, Trash2 } from 'lucide-react';
+import { FolderOpen, ImagePlus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button, Field, SelectControl } from '../components/ui';
 import Pose from '../components/Pose';
 import { imageFromFile } from '../lib/storage.mjs';
 import { imageUrl } from '../lib/images.mjs';
 import { TRIGGER_PATTERN } from '../lib/steps.mjs';
 
-export default function SetupPage({ project, updateProject, notify }) {
+export default function SetupPage({ project, updateProject, notify, onPickReferenceFromSources }) {
   const location = useLocation();
   const file = useRef();
   const nameInput = useRef();
@@ -32,7 +32,7 @@ export default function SetupPage({ project, updateProject, notify }) {
     }
   }
 
-  return <div className="page setup-page">
+  return <div className="subpage setup-page">
     <section className="card reference-card">
       <h2 className="card-title">참조 이미지</h2>
       <div
@@ -52,10 +52,11 @@ export default function SetupPage({ project, updateProject, notify }) {
         </>}
       </div>
       <input ref={file} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={e => register(e.target.files[0])}/>
-      {project.reference && <div className="inline-actions">
-        <Button icon={RefreshCw} busy={busy} onClick={() => file.current.click()}>교체</Button>
-        <Button variant="ghost" icon={Trash2} onClick={() => updateProject({ reference: null })}>해제</Button>
-      </div>}
+      <div className="inline-actions">
+        {project.reference && <Button icon={RefreshCw} busy={busy} onClick={() => file.current.click()}>교체</Button>}
+        {onPickReferenceFromSources && <Button icon={FolderOpen} busy={busy} onClick={onPickReferenceFromSources}>보관함에서 선택</Button>}
+        {project.reference && <Button variant="ghost" icon={Trash2} onClick={() => updateProject({ reference: null })}>해제</Button>}
+      </div>
       <p className="card-note">얼굴과 고유한 특징이 잘 보이는 한 장 · AI 생성 시 캐릭터 기준으로 사용</p>
     </section>
     <section className="card">

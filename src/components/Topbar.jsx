@@ -1,46 +1,50 @@
 import React, { useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, CloudOff, Download, LoaderCircle, Menu, Settings2, TriangleAlert, UserRound } from 'lucide-react';
-import { Button, Popover } from './ui';
-import { STEPS } from '../lib/steps.mjs';
-import { readiness } from '../lib/dataset.mjs';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { CheckCircle2, ChevronRight, CloudOff, Download, LoaderCircle, Menu, Settings2, TriangleAlert, UserRound } from 'lucide-react';
+import { Popover } from './ui';
 
-const TITLES = { '/setup': '프로젝트 설정', '/dataset': '이미지셋', '/captions': '캡셔닝', '/training': '학습', '/deploy': '모델 배포', '/settings': '설정' };
+const ROOT_TITLES = {
+  '/projects': '프로젝트',
+  '/training': '학습',
+  '/models': '모델',
+  '/sources': '소스 보관함',
+  '/settings': '설정',
+};
 
-function subtitleFor(path, project, status) {
-  const ready = readiness(project);
-  switch (path) {
-    case '/setup': return status.setup.done ? `${project.name} · 트리거 ${project.trigger}` : '이름, 트리거, 참조 이미지나 고유 특징을 입력해 주세요';
-    case '/dataset': return `${ready.filled} / ${ready.total}장 등록${ready.warnings.length ? ` · 확인 필요 ${ready.warnings.length}건` : ''}`;
-    case '/captions': return `${ready.reviewed} / ${ready.total} 확인 · 첫 단어는 ${project.trigger}`;
-    case '/training': return status.training.detail === '대기' ? (ready.ready ? '준비를 마쳤어요, 학습을 시작할 수 있어요' : '준비 점검이 필요해요') : status.training.detail;
-    case '/deploy': return project.lora ? 'LoRA 파일을 내려받을 수 있어요' : '학습을 마치면 LoRA 파일이 준비돼요';
-    case '/settings': return '이미지 생성 연결과 캡션 AI';
-    default: return '';
-  }
-}
-
-export default function Topbar({ project, status, saveState, online, onMenu, installed, installEvent, installing, installApp }) {
+export default function Topbar({ activeProject, activeFolder, saveState, online, onMenu, installed, installEvent, installing, installApp }) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const avatar = useRef(null);
   const [menu, setMenu] = useState(false);
-  const stepIndex = STEPS.findIndex(step => step.path === pathname);
-  const nextStep = stepIndex >= 0 && stepIndex < STEPS.length - 1 ? STEPS[stepIndex + 1] : null;
+
+  const isProjectDetail = pathname.startsWith('/projects/') && activeProject;
+  const isSourceDetail = pathname.startsWith('/sources/') && activeFolder;
+  const rootTitle = ROOT_TITLES[pathname]
+    || (pathname.startsWith('/projects') ? '프로젝트'
+      : pathname.startsWith('/sources') ? '소스 보관함'
+      : '프로젝트');
+
   const save = saveState === 'saving' ? { icon: <LoaderCircle size={14} className="spin"/>, text: '저장 중' }
     : saveState === 'error' ? { icon: <TriangleAlert size={14}/>, text: '저장 실패' }
     : !online ? { icon: <CloudOff size={14}/>, text: '서버 연결 확인 중' }
     : { icon: <CheckCircle2 size={14}/>, text: '자동 저장됨' };
   const close = () => setMenu(false);
+
   return <header className="topbar">
     <button type="button" className="icon-button menu-button" aria-label="메뉴 열기" onClick={onMenu}><Menu size={20}/></button>
     <div className="page-heading">
-      <h1>{TITLES[pathname] || '프로젝트 설정'}</h1>
-      <span className="page-subtitle">{subtitleFor(pathname, project, status)}</span>
+      {isProjectDetail ? <nav className="breadcrumb" aria-label="현재 위치">
+        <Link to="/projects" className="breadcrumb-parent">프로젝트</Link>
+        <ChevronRight size={16} aria-hidden="true" className="breadcrumb-sep"/>
+        <h1 className="breadcrumb-current">{activeProject.name || '이름 없는 프로젝트'}</h1>
+      </nav> : isSourceDetail ? <nav className="breadcrumb" aria-label="현재 위치">
+        <Link to="/sources" className="breadcrumb-parent">소스 보관함</Link>
+        <ChevronRight size={16} aria-hidden="true" className="breadcrumb-sep"/>
+        <h1 className="breadcrumb-current">{activeFolder.name}</h1>
+      </nav> : <h1>{rootTitle}</h1>}
     </div>
     <div className="topbar-actions">
       <span className={`save-status${saveState === 'error' ? ' error' : ''}`} role="status">{save.icon}<span>{save.text}</span></span>
-      {nextStep && <Button className="next-step" variant={status[STEPS[stepIndex].key].done ? 'primary' : 'secondary'} onClick={() => navigate(nextStep.path)}>다음: {nextStep.label}<ArrowRight size={16}/></Button>}
       <button ref={avatar} type="button" className="avatar" aria-label="작업실 메뉴" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(open => !open)}>
         <UserRound size={18}/>
       </button>

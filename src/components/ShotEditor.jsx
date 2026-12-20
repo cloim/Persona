@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronLeft, ChevronRight, Copy, Crop, Download, ImagePlus, RefreshCw, RotateCcw, Sparkles, Trash2, Upload, WandSparkles } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, Crop, Download, FolderOpen, ImagePlus, RefreshCw, RotateCcw, Sparkles, Trash2, Upload, WandSparkles } from 'lucide-react';
 import { Button, Field, Modal } from './ui';
 import Pose from './Pose';
 import SquareCropper from './SquareCropper';
@@ -13,7 +13,7 @@ import { api } from '../lib/api.mjs';
 
 const PROVIDER_NAMES = { comfy: 'ComfyUI', codex: 'Codex OAuth', api: 'OpenAI Compatible' };
 
-export default function ShotEditor({ id, tab: requestedTab, openShot, project, updateSlot, registerImage, settings, notify, onClose, generation, setGeneration, projectRef, captionTask, runCaptions }) {
+export default function ShotEditor({ id, tab: requestedTab, openShot, project, updateSlot, registerImage, settings, notify, onClose, generation, setGeneration, projectRef, captionTask, runCaptions, onPickFromSources }) {
   const slot = project.slots.find(s => s.id === id);
   const input = useRef();
   const [uploading, setUploading] = useState(false);
@@ -160,6 +160,7 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
           {tab === 'image' && <div className="editor-section" role="tabpanel">
             <div className="inline-actions">
               <Button busy={uploading} disabled={generating} icon={Upload} onClick={() => input.current.click()}>{slot.image ? '이미지 교체' : '이미지 업로드'}</Button>
+              {onPickFromSources && <Button icon={FolderOpen} disabled={generating || uploading} onClick={() => onPickFromSources(id)}>보관함</Button>}
               {slot.image && !cropping && <Button icon={Crop} disabled={generating || uploading} onClick={startCrop}>1:1 자르기</Button>}
               {slot.image && <Button variant="ghost" icon={Download} onClick={async () => download(await (await fetch(imageUrl(slot.image))).blob(), slot.image.name)}>원본 저장</Button>}
               {slot.image && <button type="button" className="icon-button danger" aria-label="등록 이미지 삭제" data-tooltip="이미지 삭제" onClick={() => setRemove(true)}><Trash2 size={18}/></button>}

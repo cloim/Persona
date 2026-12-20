@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { newProject, createSlots, captionFor } from '../src/lib/dataset.mjs';
-import { STEPS, TRIGGER_PATTERN, stepStatus, firstIncompleteStep } from '../src/lib/steps.mjs';
+import { NAV_ITEMS, STEPS, TRIGGER_PATTERN, stepStatus, firstIncompleteStep } from '../src/lib/steps.mjs';
 
 const image = { data: 'data:image/png;base64,AAAA', width: 1024, height: 1024, name: 'a.png' };
 function filled(project, reviewed = true) {
   project.slots = project.slots.map((s, i) => ({ ...s, image: { ...image, hash: String(i) }, caption: captionFor(project, s), reviewed }));
   return project;
 }
+
+test('top-level menu navigation has the five reorganized sections', () => {
+  assert.deepEqual(NAV_ITEMS.map(item => item.key), ['projects', 'training', 'models', 'sources', 'settings']);
+  assert.deepEqual(NAV_ITEMS.map(item => item.path), ['/projects', '/training', '/models', '/sources', '/settings']);
+});
 
 test('steps are fixed in the five stage order', () => {
   assert.deepEqual(STEPS.map(s => s.key), ['setup', 'dataset', 'captions', 'training', 'deploy']);
