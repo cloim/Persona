@@ -10,6 +10,10 @@ const outputDir = process.env.LORA_DIR || defaultLoraDir;
 const loraViewDir = process.env.LORA_VIEW_DIR || '/data/models-view/loras';
 const tempDir = process.env.TEMP_TRAIN_DIR || (existsSync('/data') ? '/data/modal_train' : path.join(root, '.cache', 'modal_train'));
 
+export function getLoraDir() {
+  return outputDir;
+}
+
 if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
 if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true });
 

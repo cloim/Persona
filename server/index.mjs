@@ -8,7 +8,9 @@ import { compatibleGenerate, comfyGenerate, codexGenerate, testProvider, codexSt
 import { captionImage } from './captions.mjs';
 import { openPersonaDb } from './db.mjs';
 import { stateApi } from './state-api.mjs';
-import { checkModalCli, getModalTrainingJob, cancelModalTraining, startModalTraining, getOutputFileStream, deployTrainedLora } from './modal.mjs';
+import { checkModalCli, getModalTrainingJob, cancelModalTraining, startModalTraining, getOutputFileStream, deployTrainedLora, getLoraDir } from './modal.mjs';
+import { rescanLoraManager } from './deploy.mjs';
+import { listDeployedModels, getModelPreviewStream, getModelDownloadStream, deleteDeployedModel } from './models.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (existsSync(path.join(root, '.env'))) process.loadEnvFile(path.join(root, '.env'));
@@ -106,6 +108,50 @@ app.get('/api/train/output/:filename', (req, res) => {
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Content-Length', file.size);
   file.stream.pipe(res);
+});
+app.get('/api/models', async (req, res) => {
+  try {
+    const projects = (await db.projects()).map(entry => entry.project);
+    const models = listDeployedModels({ loraDir: getLoraDir(), projects });
+    res.json({ models, loraDir: getLoraDir() });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+app.get('/api/models/preview', (req, res) => {
+  const file = getModelPreviewStream(getLoraDir(), req.query.path);
+  if (!file) return res.status(404).json({ error: '미리보기 이미지를 찾을 수 없어요' });
+  res.setHeader('Content-Type', file.mime);
+  res.setHeader('Content-Length', String(file.size));
+  res.setHeader('Cache-Control', 'private, max-age=60');
+  file.stream.pipe(res);
+});
+app.get('/api/models/download', (req, res) => {
+  const file = getModelDownloadStream(getLoraDir(), req.query.path);
+  if (!file) return res.status(404).json({ error: '모델 파일을 찾을 수 없어요' });
+  res.setHeader('Content-Disposition', `attachment; filename="${file.name}"`);
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Length', String(file.size));
+  file.stream.pipe(res);
+});
+app.delete('/api/models', async (req, res) => {
+  try {
+    const targetPath = req.body?.path;
+    const result = deleteDeployedModel(getLoraDir(), targetPath);
+    const rescanned = await rescanLoraManager(process.env.COMFY_URL);
+    res.json({ ...result, rescanned });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+app.post('/api/models/rescan', async (req, res) => {
+  try {
+    const comfyUrl = req.body?.comfyUrl || process.env.COMFY_URL;
+    const rescanned = await rescanLoraManager(comfyUrl);
+    res.json({ ok: true, rescanned });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
 });
 app.use('/api', (req, res) => res.status(404).json({ error: '지원하는 API 경로를 확인해 주세요' }));
 if (production) { app.use(express.static(path.join(root, 'dist'))); app.get('/{*path}', (req, res) => res.sendFile(path.join(root, 'dist/index.html'))); }
