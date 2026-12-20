@@ -6,6 +6,19 @@ export function imageUrl(image) {
   return image.data || `/api/images/${image.hash}`;
 }
 
+export const SOURCE_THUMB_MAX = 360;
+const warmedThumbs = new Set();
+
+export function sourceImageUrl(image) {
+  if (!image) return '';
+  return image.data || `/api/source-images/${image.hash}`;
+}
+
+export function sourceThumbUrl(image) {
+  if (!image) return '';
+  return image.data || `/api/source-images/${image.hash}/thumb`;
+}
+
 export async function imageBlob(image) {
   const response = await fetch(imageUrl(image));
   if (!response.ok) throw new Error('저장된 이미지를 불러오지 못했어요');
@@ -25,6 +38,64 @@ export async function uploadImage(blob, { name, width, height }) {
   const query = new URLSearchParams({ name: name || 'image', width: String(width), height: String(height) });
   const stored = await api(`/api/images?${query}`, blob);
   return { hash: stored.hash, type: stored.type, width: stored.width, height: stored.height, name: stored.name };
+}
+
+export async function uploadSourceImage(blob, { name, width, height }) {
+  const query = new URLSearchParams({ name: name || 'source-image', width: String(width), height: String(height) });
+  const stored = await api(`/api/source-images?${query}`, blob);
+  return { hash: stored.hash, type: stored.type, width: stored.width, height: stored.height, name: stored.name };
+}
+
+export async function uploadSourceThumb(hash, blob) {
+  if (!hash || !blob) return null;
+  return api(`/api/source-images/${encodeURIComponent(hash)}/thumb`, blob, { method: 'PUT' });
+}
+
+export async function createThumbBlob(source, maxDim = SOURCE_THUMB_MAX) {
+  if (typeof document === 'undefined' || !source) return null;
+  const srcW = source.naturalWidth || source.width || 0;
+  const srcH = source.naturalHeight || source.height || 0;
+  if (!srcW || !srcH) return null;
+  let width = srcW, height = srcH;
+  if (width > maxDim || height > maxDim) {
+    if (width >= height) {
+      height = Math.max(1, Math.round((height * maxDim) / width));
+      width = maxDim;
+    } else {
+      width = Math.max(1, Math.round((width * maxDim) / height));
+      height = maxDim;
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, 0, 0, width, height);
+  const toBlob = type => new Promise(resolve => canvas.toBlob(resolve, type, 0.82));
+  const webp = await toBlob('image/webp');
+  if (webp && webp.type === 'image/webp') return webp;
+  return toBlob('image/jpeg');
+}
+
+// 기존에 등록되어 썸네일 캐시가 없던 이미지는 목록에서 로드된 직후 1회만 서버 캐시를 채운다
+export function warmSourceThumb(hash, imgEl) {
+  if (!hash || !imgEl || warmedThumbs.has(hash)) return;
+  const longest = Math.max(imgEl.naturalWidth || 0, imgEl.naturalHeight || 0);
+  if (longest <= SOURCE_THUMB_MAX + 40) {
+    warmedThumbs.add(hash);
+    return;
+  }
+  warmedThumbs.add(hash);
+  createThumbBlob(imgEl)
+    .then(blob => (blob ? uploadSourceThumb(hash, blob) : null))
+    .catch(() => { warmedThumbs.delete(hash); });
+}
+
+export async function promoteSourceImage(image) {
+  const stored = await api('/api/source-images/promote', { hash: image.hash });
+  return { hash: stored.hash, type: stored.type, width: stored.width, height: stored.height, name: image.name || 'source-image.png' };
 }
 
 // data URL로 들어온 이미지(백업, 이전 브라우저 저장소)를 서버에 올리고 해시 참조로 바꾼다

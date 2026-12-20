@@ -5,6 +5,7 @@ import { openDatabase } from './pg.mjs';
 
 export const IMAGE_HASH = /^[a-f0-9]{64}$/;
 export const PROJECT_ID = /^[a-zA-Z0-9_-]{1,80}$/;
+export const FOLDER_ID = /^[a-zA-Z0-9_-]{1,80}$/;
 export const EVENT_CHANNEL = 'persona_events';
 const MIME = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' };
 
@@ -19,6 +20,13 @@ export function imageMime(buffer) {
 // 프로젝트가 가리키는 이미지 해시 목록
 export function projectImageHashes(project) {
   return [project?.reference, ...(Array.isArray(project?.slots) ? project.slots.map(s => s?.image) : [])]
+    .filter(image => image && typeof image.hash === 'string')
+    .map(image => image.hash);
+}
+
+// 소스 폴더가 가리키는 소스 이미지 해시 목록
+export function folderImageHashes(folder) {
+  return (Array.isArray(folder?.items) ? folder.items.map(item => item?.image) : [])
     .filter(image => image && typeof image.hash === 'string')
     .map(image => image.hash);
 }
@@ -39,6 +47,20 @@ CREATE TABLE IF NOT EXISTS images (
   data BYTEA NOT NULL,
   created_at BIGINT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS source_folders (
+  id TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_images (
+  hash TEXT PRIMARY KEY,
+  mime TEXT NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  data BYTEA NOT NULL,
+  created_at BIGINT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -51,11 +73,21 @@ export async function openPersonaDb(target) {
   await db.exec(SCHEMA_SQL);
 
   const parseProject = row => ({ project: JSON.parse(row.data), revision: row.revision });
+  const parseFolder = row => ({ folder: JSON.parse(row.data), revision: row.revision });
   async function missingImages(q, project) {
     const hashes = [...new Set(projectImageHashes(project))];
     if (!hashes.length) return [];
     const { rows } = await q(`SELECT hash
   FROM images
+ WHERE hash = ANY($1::text[])`, [hashes]);
+    const found = new Set(rows.map(row => row.hash));
+    return hashes.filter(hash => !found.has(hash));
+  }
+  async function missingSourceImages(q, folder) {
+    const hashes = [...new Set(folderImageHashes(folder))];
+    if (!hashes.length) return [];
+    const { rows } = await q(`SELECT hash
+  FROM source_images
  WHERE hash = ANY($1::text[])`, [hashes]);
     const found = new Set(rows.map(row => row.hash));
     return hashes.filter(hash => !found.has(hash));
@@ -147,6 +179,95 @@ VALUES ($1, $2, $3, $4, $5, $6)
           try { for (const hash of projectImageHashes(JSON.parse(row.data))) used.add(hash); } catch {}
         }
         const { rowCount } = await q(`DELETE FROM images
+ WHERE created_at <= $1
+   AND NOT (hash = ANY($2::text[]))`, [Date.now() - graceMs, [...used]]);
+        return rowCount;
+      });
+    },
+    async sourceFolders() {
+      const { rows } = await db.query(`SELECT id, data, revision
+  FROM source_folders
+ ORDER BY updated_at DESC`);
+      return rows.flatMap(row => { try { return [parseFolder(row)]; } catch { return []; } });
+    },
+    async sourceFolder(id) {
+      const { rows } = await db.query(`SELECT data, revision
+  FROM source_folders
+ WHERE id = $1`, [id]);
+      return rows.length ? parseFolder(rows[0]) : null;
+    },
+    saveSourceFolder(folder, revision) {
+      return db.tx(async q => {
+        const missing = await missingSourceImages(q, folder);
+        if (missing.length) return { missing };
+        const { rows } = await q(`SELECT data, revision
+  FROM source_folders
+ WHERE id = $1`, [folder.id]);
+        if (!rows.length) {
+          if (revision !== 0) return { conflict: null, deleted: true };
+          await q(`INSERT INTO source_folders (id, data, revision, updated_at)
+VALUES ($1, $2, 1, $3)`, [folder.id, JSON.stringify(folder), Date.now()]);
+          return { revision: 1 };
+        }
+        if (rows[0].revision !== revision) return { conflict: parseFolder(rows[0]) };
+        await q(`UPDATE source_folders
+   SET data = $1, revision = revision + 1, updated_at = $2
+ WHERE id = $3`, [JSON.stringify(folder), Date.now(), folder.id]);
+        return { revision: rows[0].revision + 1 };
+      });
+    },
+    async deleteSourceFolder(id) {
+      const { rowCount } = await db.query(`DELETE FROM source_folders
+ WHERE id = $1`, [id]);
+      return rowCount > 0;
+    },
+    async addSourceImage(buffer, { width, height }) {
+      const mime = imageMime(buffer);
+      if (!mime) throw new Error('PNG, JPG, WebP 이미지를 선택해 주세요');
+      const hash = createHash('sha256').update(buffer).digest('hex');
+      await db.query(`INSERT INTO source_images (hash, mime, width, height, data, created_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (hash) DO NOTHING`, [hash, mime, width, height, buffer, Date.now()]);
+      const { rows } = await db.query(`SELECT mime, width, height
+  FROM source_images
+ WHERE hash = $1`, [hash]);
+      return { hash, type: rows[0].mime, width: rows[0].width, height: rows[0].height };
+    },
+    async sourceImage(hash) {
+      if (!IMAGE_HASH.test(hash)) return null;
+      const { rows } = await db.query(`SELECT mime, width, height, data
+  FROM source_images
+ WHERE hash = $1`, [hash]);
+      return rows[0] ? { ...rows[0], data: Buffer.from(rows[0].data) } : null;
+    },
+    async sourceImageHashes() {
+      const { rows } = await db.query(`SELECT hash
+  FROM source_images`);
+      return rows.map(row => row.hash);
+    },
+    // 소스 보관함 이미지를 프로젝트용 images 테이블로 즉시 복사한다
+    async promoteSourceImage(hash) {
+      if (!IMAGE_HASH.test(hash)) return null;
+      return db.tx(async q => {
+        const { rows } = await q(`SELECT hash, mime, width, height, data
+  FROM source_images
+ WHERE hash = $1`, [hash]);
+        if (!rows.length) return null;
+        const row = rows[0];
+        await q(`INSERT INTO images (hash, mime, width, height, data, created_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (hash) DO NOTHING`, [row.hash, row.mime, row.width, row.height, row.data, Date.now()]);
+        return { hash: row.hash, type: row.mime, width: row.width, height: row.height };
+      });
+    },
+    pruneSourceImages(graceMs = 3600_000) {
+      return db.tx(async q => {
+        const used = new Set();
+        for (const row of (await q(`SELECT data
+  FROM source_folders`)).rows) {
+          try { for (const hash of folderImageHashes(JSON.parse(row.data))) used.add(hash); } catch {}
+        }
+        const { rowCount } = await q(`DELETE FROM source_images
  WHERE created_at <= $1
    AND NOT (hash = ANY($2::text[]))`, [Date.now() - graceMs, [...used]]);
         return rowCount;

@@ -8,8 +8,10 @@ import { compatibleGenerate, comfyGenerate, codexGenerate, testProvider, codexSt
 import { captionImage } from './captions.mjs';
 import { openPersonaDb } from './db.mjs';
 import { stateApi } from './state-api.mjs';
+import { createThumbCache } from './thumbs.mjs';
 import { checkModalCli, getModalTrainingJob, cancelModalTraining, startModalTraining, getOutputFileStream, deployTrainedLora, getLoraDir } from './modal.mjs';
 import { rescanLoraManager } from './deploy.mjs';
+import { fetchRemoteImage } from './sources.mjs';
 import { listDeployedModels, getModelPreviewStream, getModelDownloadStream, deleteDeployedModel } from './models.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,7 +22,14 @@ const access = allowedAccess(port, process.env.PERSONA_ALLOWED_ORIGINS || proces
 const jobs = new Map();
 // DATABASE_URL이 있으면 공용 PostgreSQL(comfymui-db)을, 없으면 data/pglite의 내장 PostgreSQL을 쓴다
 const db = await openPersonaDb(process.env.DATABASE_URL || path.resolve(root, process.env.PERSONA_DATA_DIR || 'data/pglite'));
-const prune = () => db.pruneImages().catch(error => console.error('[DB] 이미지 정리 실패:', error.message));
+const thumbDir = process.env.SOURCE_THUMB_DIR || (existsSync('/data') ? '/data/source_thumbs' : path.join(root, '.cache', 'source_thumbs'));
+const thumbCache = createThumbCache(thumbDir);
+const prune = () => Promise.all([
+  db.pruneImages().catch(error => console.error('[DB] 이미지 정리 실패:', error.message)),
+  db.pruneSourceImages()
+    .then(async () => thumbCache.prune(await db.sourceImageHashes()))
+    .catch(error => console.error('[DB] 소스 이미지 정리 실패:', error.message)),
+]);
 prune();
 setInterval(prune, 6 * 3600_000).unref();
 // 해시로 저장된 이미지를 학습, 배포와 생성 도구가 쓰는 data URL 형식으로 바꾼다
@@ -37,7 +46,7 @@ app.use('/api', (req, res, next) => {
 });
 app.use(express.json({ limit: '16mb' }));
 app.get('/api/session', (req, res) => res.json({ token, version: '1.0.0' }));
-const stateRouter = stateApi(db);
+const stateRouter = stateApi(db, { thumbCache });
 await stateRouter.ready;
 app.use('/api', stateRouter);
 let captionRunning=0;
@@ -108,6 +117,19 @@ app.get('/api/train/output/:filename', (req, res) => {
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Content-Length', file.size);
   file.stream.pipe(res);
+});
+app.post('/api/sources/fetch-url', async (req, res) => {
+  try {
+    const url = req.body?.url;
+    if (typeof url !== 'string' || !url.trim()) return res.status(400).json({ error: '이미지 URL을 입력해 주세요' });
+    const { buffer, mime, name } = await fetchRemoteImage(url);
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('X-Image-Name', encodeURIComponent(name));
+    res.end(buffer);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
 });
 app.get('/api/models', async (req, res) => {
   try {
