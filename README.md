@@ -4,7 +4,7 @@
 
 ## 실행
 
-Node.js 22.12 이상에서 실행합니다.
+Node.js 22.13 이상에서 실행합니다.
 
 ```powershell
 npm install
@@ -84,7 +84,7 @@ ChatGPT 로그인을 완료하고 앱에서 연결 확인을 실행합니다. �
 터미널에서 직접 실행할 수도 있습니다:
 
 ```powershell
-modal run scripts/modal_train.py --dataset-dir ./dataset_abc --trigger abc --model krea2 --steps 1000 --rank 8
+modal run scripts/modal_train.py --dataset-dir ./dataset_abc --trigger abc --model flux1dev --steps 1000 --rank 8
 ```
 
 필요한 경우 **학습 데이터셋 ZIP 다운로드**로 `train.yaml`, 이미지, TXT 캡션이 포함된 압축 패키지를 받아 로컬 AI Toolkit에서 직접 학습할 수도 있습니다.
@@ -123,3 +123,10 @@ UI 변경 시 선택 입력은 `components/ui`의 `SelectControl`, 모달은 `Mo
 - [OpenAI 이미지 API](https://developers.openai.com/api/docs/guides/image-generation)
 - [Codex 이미지 생성 구현](https://github.com/openai/codex/tree/main/codex-rs/ext/image-generation)
 - [AI Toolkit 지원 모델과 학습 가이드](https://github.com/ostris/ai-toolkit#supported-models)
+
+## 접속, 보안과 캐시
+
+- `HOST`를 지정하지 않으면 `127.0.0.1`에서만 접속을 받습니다. 다른 기기에서 접속하려면 `HOST=0.0.0.0`과 `PERSONA_ALLOWED_ORIGINS`를 함께 지정합니다. Docker 이미지는 `HOST=0.0.0.0`을 사용합니다.
+- 이미지 URL 가져오기는 공인 주소만 허용하며, 확인한 주소로만 연결합니다.
+- Codex와 Modal CLI에는 DB 접속 정보와 Google OAuth 값을 넘기지 않습니다.
+- 목록 화면은 썸네일을 사용합니다. 썸네일 캐시 위치는 `SOURCE_THUMB_DIR`로 바꿀 수 있습니다.
