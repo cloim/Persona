@@ -4,14 +4,27 @@ import { readFile, mkdtemp, writeFile, rm, stat } from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { childEnv } from './child-env.mjs';
+import { fetchRemoteImage } from './sources.mjs';
 
 export function validBase(value) {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('인증 정보와 쿼리가 없는 HTTP 또는 HTTPS 서버 주소를 입력해 주세요');
   return url.href.replace(/\/$/, '');
 }
-async function request(url, options = {}) {
-  const response = await fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(30_000), redirect: 'error' });
+// 컨테이너 안에서 127.0.0.1은 Persona 자신이므로, COMFY_URL이 있으면 루프백 주소를 Compose의 ComfyUI 주소로 바꾼다
+export function comfyBase(value, serviceUrl = process.env.COMFY_URL) {
+  const base = validBase(value);
+  return serviceUrl && ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname) ? validBase(serviceUrl) : base;
+}
+export async function request(url, options = {}) {
+  let response;
+  try {
+    response = await fetch(url, { ...options, signal: options.signal || AbortSignal.timeout(30_000), redirect: 'error' });
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    throw new Error(error.name === 'TimeoutError' ? '서버 응답이 늦어 연결을 끊었어요. 실행 상태를 확인해 주세요' : '서버에 연결하지 못했어요. 주소와 실행 상태를 확인해 주세요');
+  }
   if (!response.ok) throw new Error(`서버 응답 ${response.status}: 연결 주소, 모델과 인증 설정을 확인해 주세요`);
   return response;
 }
@@ -41,7 +54,12 @@ export async function compatibleGenerate({ settings, prompt, reference }, signal
     if (item.b64_json.length > 35_000_000) throw new Error('생성 이미지가 너무 커요');
     return `data:image/${body.output_format || 'png'};base64,${item.b64_json}`;
   }
-  if (item?.url) { const url = new URL(item.url); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('유효한 이미지 URL이 필요해요'); return imageData(await request(url, { signal })); }
+  if (item?.url) { const url = new URL(item.url); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('유효한 이미지 URL이 필요해요'); 
+    // 설정한 API 서버가 직접 주는 파일이 아니면 공인 주소인지 확인한 뒤 내려받는다
+    if (url.host === new URL(base).host) return imageData(await request(url, { signal }));
+    const { buffer, mime } = await fetchRemoteImage(url.href, { timeoutMs: 60_000 });
+    return `data:${mime};base64,${buffer.toString('base64')}`;
+  }
   throw new Error('응답에 data[0].b64_json 또는 이미지 URL이 필요해요');
 }
 export function prepareWorkflow(workflow, prompt, seed, referenceName) {
@@ -60,7 +78,7 @@ export function prepareWorkflow(workflow, prompt, seed, referenceName) {
   return replace(workflow);
 }
 export async function comfyGenerate({ settings, prompt, reference }, signal, progress) {
-  const base = validBase(settings.comfyUrl); let referenceName;
+  const base = comfyBase(settings.comfyUrl); let referenceName;
   const workflow = typeof settings.workflow === 'string' ? JSON.parse(settings.workflow) : settings.workflow;
   if (JSON.stringify(workflow).includes('{{reference}}')) {
     if (!reference) throw new Error('이 워크플로에는 참조 이미지를 먼저 등록해 주세요');
@@ -121,7 +139,7 @@ export async function codexStatus() {
   try {
     const { bin, prefix } = codexCommand();
     return await new Promise(resolve => {
-      const child = spawn(bin, [...prefix, 'login', 'status'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
+      const child = spawn(bin, [...prefix, 'login', 'status'], { env: childEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
       let output = ''; child.stdout.on('data', c => output += c); child.stderr.on('data', c => output += c);
       child.on('error', () => resolve({ ok: false, message: 'Codex CLI 실행 경로를 확인해 주세요' }));
       child.on('close', code => resolve({ ok: code === 0, message: code === 0 ? (/ChatGPT/i.test(output) ? 'ChatGPT OAuth 로그인 연결됨' : 'Codex 로그인 연결됨 (API 인증)') : '디바이스 로그인을 진행해 주세요' }));
@@ -134,7 +152,7 @@ export async function codexStartDeviceAuth() {
     return { status: 'pending', ...currentDeviceLogin.info };
   }
   const { bin, prefix } = codexCommand();
-  const child = spawn(bin, [...prefix, 'login', '--device-auth'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(bin, [...prefix, 'login', '--device-auth'], { env: childEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const loginState = { status: 'pending', info: { url: 'https://auth.openai.com/codex/device', userCode: '', message: '인증 코드를 준비하고 있어요' }, child };
   currentDeviceLogin = loginState;
   let buffer = '';
@@ -187,7 +205,7 @@ export async function codexGenerate({ prompt, reference }, signal, progress) {
     progress('Codex OAuth 세션에서 이미지를 생성하고 있어요');
     const paths = [];
     await new Promise((resolve, reject) => {
-      const child = spawn(bin, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], signal });
+      const child = spawn(bin, args, { env: childEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], signal });
       let buffer = '', err = '', agentText = '';
       const visit = obj => { if (!obj || typeof obj !== 'object') return; for (const [key, val] of Object.entries(obj)) { if ((key === 'saved_path' || key === 'path') && typeof val === 'string' && /\.(png|webp|jpe?g)$/i.test(val)) paths.push(val); if (key === 'text' && typeof val === 'string') agentText += val.slice(0, 2000); if (typeof val === 'object') visit(val); } };
       child.stdout.on('data', chunk => { buffer += chunk.toString(); let index; while ((index = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, index); buffer = buffer.slice(index + 1); try { visit(JSON.parse(line)); } catch {} } if (buffer.length > 50_000_000) { child.kill(); reject(new Error('Codex 출력이 예상 크기를 초과했어요')); } });
@@ -212,7 +230,7 @@ export async function codexGenerate({ prompt, reference }, signal, progress) {
 }
 export async function testProvider(settings) {
   if (settings.provider === 'codex') return codexStatus();
-  const comfy = settings.provider === 'comfy'; const base = validBase(comfy ? settings.comfyUrl : settings.apiBase);
+  const comfy = settings.provider === 'comfy'; const base = comfy ? comfyBase(settings.comfyUrl) : validBase(settings.apiBase);
   await request(base + (comfy ? '/system_stats' : '/models'), { headers: !comfy && settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {} });
   return { ok: true, message: comfy ? 'ComfyUI 서버에 연결됐어요' : 'API 서버에 연결됐어요. 이미지 생성 지원 여부는 모델에 따라 달라요' };
 }
