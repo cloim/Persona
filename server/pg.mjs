@@ -19,7 +19,7 @@ function wrap(run) {
 
 async function openServer(url, schema) {
   const types = { getTypeParser: (oid, format) => (oid === INT8 ? toNumber : pg.types.getTypeParser(oid, format)) };
-  const config = { connectionString: url, options: `-c search_path=${schema}`, types };
+  const config = { connectionString: url, options: `-c search_path=${schema}`, types, keepAlive: true, connectionTimeoutMillis: 10_000 };
   const pool = new pg.Pool({ ...config, max: 10, idleTimeoutMillis: 30_000 });
   pool.on('error', error => console.error('[DB] 유휴 연결 오류:', error.message));
   const query = wrap((sql, params) => pool.query(sql, params));
@@ -49,18 +49,21 @@ async function openServer(url, schema) {
         client.release();
       }
     },
-    // 다른 프로세스(컨테이너, 개발 서버)의 변경 알림을 받는다. 연결이 끊기면 다시 연결한다
-    async listen(channel, handler) {
-      let client, stopped = false, timer;
+    // 다른 프로세스(컨테이너, 개발 서버)의 변경 알림을 받는다. 연결이 끊기면 다시 연결하고,
+    // 끊긴 동안 놓친 알림이 있을 수 있음을 onReconnect로 알린다
+    async listen(channel, handler, onReconnect = () => {}) {
+      let client, stopped = false, timer, connected = false;
       const connect = async () => {
         if (stopped) return;
         client = new pg.Client(config);
         client.on('notification', message => { if (message.channel === channel) handler(message.payload); });
         client.on('error', () => {});
-        client.on('end', () => { if (!stopped) timer = setTimeout(connect, 2000); });
+        client.on('end', () => { clearTimeout(timer); if (!stopped) timer = setTimeout(connect, 2000); });
         try {
           await client.connect();
           await client.query(`LISTEN ${channel}`);
+          if (connected) onReconnect();
+          connected = true;
         } catch {
           client.end().catch(() => {});
         }

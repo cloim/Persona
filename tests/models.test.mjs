@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { listDeployedModels, getModelPreviewStream, getModelDownloadStream, deleteDeployedModel } from '../server/models.mjs';
+import { listDeployedModels, modelPreviewFile, modelFile, deleteDeployedModel } from '../server/models.mjs';
 
 function fakeLora(file, { rank = 8, step = 1000 } = {}) {
   const header = JSON.stringify({
@@ -43,7 +43,7 @@ test('listDeployedModels scans subfolders, reads metadata/header/preview, and ma
       reference: { hash: 'a'.repeat(64) },
     }];
 
-    const list = listDeployedModels({ loraDir: dir, projects });
+    const list = await listDeployedModels({ loraDir: dir, projects });
     assert.equal(list.length, 2);
 
     const hana = list.find(m => m.name === 'hana_krea2.safetensors');
@@ -64,22 +64,17 @@ test('listDeployedModels scans subfolders, reads metadata/header/preview, and ma
     assert.equal(ext.isPersona, false);
     assert.equal(ext.rank, 16);
 
-    const closeStream = stream => new Promise(resolve => {
-      stream.once('close', resolve);
-      stream.once('error', resolve);
-      stream.destroy();
-    });
-
-    const preview = getModelPreviewStream(dir, 'Krea2/hana_krea2.png');
+    const preview = modelPreviewFile(dir, 'Krea2/hana_krea2.png');
     assert.equal(preview.mime, 'image/png');
-    await closeStream(preview.stream);
+    assert.equal(modelFile(dir, 'Krea2/hana_krea2.safetensors').name, 'hana_krea2.safetensors');
+    assert.equal(modelPreviewFile(dir, 'Krea2/hana_krea2.metadata.json'), null);
+    assert.equal(modelPreviewFile(dir, '../secret.png'), null);
+    assert.equal(modelFile(dir, '../secret.safetensors'), null);
+    assert.equal(modelFile(dir, 'Krea2'), null);
 
-    const dl = getModelDownloadStream(dir, 'Krea2/hana_krea2.safetensors');
-    assert.equal(dl.name, 'hana_krea2.safetensors');
-    await closeStream(dl.stream);
-
-    assert.equal(getModelPreviewStream(dir, '../secret.png'), null);
-    assert.equal(getModelDownloadStream(dir, '../secret.safetensors'), null);
+    // 메타데이터를 바꾸면 캐시된 목록도 새 값을 보여준다
+    writeFileSync(path.join(dir, 'Krea2', 'hana_krea2.metadata.json'), JSON.stringify({ model_name: '하나 v2 이름 변경' }));
+    assert.equal((await listDeployedModels({ loraDir: dir, projects })).find(m => m.name === 'hana_krea2.safetensors').title, '하나 v2 이름 변경');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

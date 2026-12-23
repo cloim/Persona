@@ -240,8 +240,27 @@ VALUES ($1, $2, $3, $4, $5, $6)
  WHERE hash = $1`, [hash]);
       return rows[0] ? { ...rows[0], data: Buffer.from(rows[0].data) } : null;
     },
-    async sourceImageHashes() {
+    // 본문을 읽지 않고 이미지가 있는지만 확인한다
+    async hasImage(hash) {
+      if (!IMAGE_HASH.test(hash)) return false;
+      const { rows } = await db.query(`SELECT 1
+  FROM images
+ WHERE hash = $1`, [hash]);
+      return rows.length > 0;
+    },
+    async hasSourceImage(hash) {
+      if (!IMAGE_HASH.test(hash)) return false;
+      const { rows } = await db.query(`SELECT 1
+  FROM source_images
+ WHERE hash = $1`, [hash]);
+      return rows.length > 0;
+    },
+    // 썸네일 캐시는 프로젝트와 소스 이미지가 해시로 함께 쓴다
+    async storedImageHashes() {
       const { rows } = await db.query(`SELECT hash
+  FROM images
+ UNION
+SELECT hash
   FROM source_images`);
       return rows.map(row => row.hash);
     },
@@ -280,6 +299,6 @@ VALUES ($1, $2, $3, $4, $5, $6)
     },
     // 변경 알림은 PostgreSQL NOTIFY로 보내 다른 서버 프로세스의 화면에도 전달한다
     publish: event => db.notify(EVENT_CHANNEL, JSON.stringify(event)),
-    subscribe: handler => db.listen(EVENT_CHANNEL, payload => { try { handler(JSON.parse(payload)); } catch {} }),
+    subscribe: handler => db.listen(EVENT_CHANNEL, payload => { try { handler(JSON.parse(payload)); } catch {} }, () => handler({ type: 'resync' })),
   };
 }

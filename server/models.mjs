@@ -1,6 +1,7 @@
 // ComfyUI loras 폴더에 배포된 LoRA 모델 조회, 미리보기/다운로드 제공 및 삭제
 import path from 'node:path';
-import { createReadStream, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
+import { readdir, readFile, stat as statFile } from 'node:fs/promises';
 import { LORA_TARGETS, readLoraHeader } from './deploy.mjs';
 
 const PREVIEW_EXTS = ['.webp', '.preview.webp', '.preview.png', '.preview.jpeg', '.preview.jpg', '.png', '.jpeg', '.jpg'];
@@ -24,12 +25,19 @@ function resolveInside(rootDir, relPath) {
   return { full, rel: clean };
 }
 
-function findPreview(dir, base) {
-  for (const ext of PREVIEW_EXTS) {
-    const candidate = path.join(dir, base + ext);
-    if (existsSync(candidate)) return base + ext;
-  }
-  return null;
+// 파일이 그대로면 safetensors 헤더와 메타데이터를 다시 읽지 않는다
+const detailCache = new Map();
+async function readDetails(file, info, metaPath) {
+  const metaInfo = await statFile(metaPath).catch(() => null);
+  const version = `${info.size}:${info.mtimeMs}:${metaInfo?.size ?? ''}:${metaInfo?.mtimeMs ?? ''}`;
+  const cached = detailCache.get(file);
+  if (cached?.version === version) return cached;
+  let meta = {}, header = {};
+  if (metaInfo) try { meta = JSON.parse(await readFile(metaPath, 'utf-8')) || {}; } catch {}
+  try { header = readLoraHeader(file); } catch {}
+  const details = { version, meta, header };
+  detailCache.set(file, details);
+  return details;
 }
 
 function parseNotesDetails(notes) {
@@ -42,34 +50,36 @@ function parseNotesDetails(notes) {
   };
 }
 
-export function listDeployedModels({ loraDir, projects = [] }) {
+export async function listDeployedModels({ loraDir, projects = [] }) {
   if (!loraDir || !existsSync(loraDir)) return [];
   const entries = [];
   const rootResolved = path.resolve(loraDir);
 
-  function scan(dir) {
+  const seen = new Set();
+  async function scan(dir) {
     let items;
-    try { items = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { items = await readdir(dir, { withFileTypes: true }); } catch { return; }
+    const names = new Set(items.map(item => item.name));
     for (const item of items) {
       if (item.name.startsWith('.')) continue;
       const fullPath = path.join(dir, item.name);
       if (item.isDirectory()) {
-        scan(fullPath);
+        await scan(fullPath);
         continue;
       }
       if (!item.isFile() || !item.name.endsWith('.safetensors')) continue;
       let stat;
-      try { stat = statSync(fullPath); } catch { continue; }
+      try { stat = await statFile(fullPath); } catch { continue; }
       const rel = path.relative(rootResolved, fullPath).replace(/\\/g, '/');
       const dirRel = path.relative(rootResolved, dir).replace(/\\/g, '/');
       const folder = dirRel === '.' ? '' : dirRel;
       const base = item.name.slice(0, -'.safetensors'.length);
 
-      let meta = {};
-      try { meta = JSON.parse(readFileSync(path.join(dir, `${base}.metadata.json`), 'utf-8')); } catch {}
-      const header = readLoraHeader(fullPath);
+      seen.add(fullPath);
+      const { meta, header } = await readDetails(fullPath, stat, path.join(dir, `${base}.metadata.json`));
       const fromNotes = parseNotesDetails(meta.notes);
-      const previewFile = findPreview(dir, base);
+      const previewExt = PREVIEW_EXTS.find(ext => names.has(base + ext));
+      const previewFile = previewExt ? base + previewExt : null;
       const previewPath = previewFile ? (folder ? `${folder}/${previewFile}` : previewFile) : null;
 
       const matchedProject = projects.find(p => p?.lora?.file === item.name)
@@ -108,27 +118,23 @@ export function listDeployedModels({ loraDir, projects = [] }) {
     }
   }
 
-  scan(rootResolved);
+  await scan(rootResolved);
+  for (const file of detailCache.keys()) if (file.startsWith(rootResolved + path.sep) && !seen.has(file)) detailCache.delete(file);
   return entries.sort((a, b) => b.modifiedAt - a.modifiedAt);
 }
 
-export function getModelPreviewStream(loraDir, relPath) {
+const isFile = full => { try { return statSync(full).isFile(); } catch { return false; } };
+
+export function modelPreviewFile(loraDir, relPath) {
   const resolved = resolveInside(loraDir, relPath);
-  if (!resolved || !existsSync(resolved.full)) return null;
-  const ext = path.extname(resolved.full).toLowerCase();
-  const mime = PREVIEW_MIMES[ext];
-  if (!mime) return null;
-  const stat = statSync(resolved.full);
-  if (!stat.isFile()) return null;
-  return { stream: createReadStream(resolved.full), mime, size: stat.size };
+  const mime = resolved && PREVIEW_MIMES[path.extname(resolved.full).toLowerCase()];
+  return mime && isFile(resolved.full) ? { path: resolved.full, mime } : null;
 }
 
-export function getModelDownloadStream(loraDir, relPath) {
+export function modelFile(loraDir, relPath) {
   const resolved = resolveInside(loraDir, relPath);
-  if (!resolved || !resolved.full.endsWith('.safetensors') || !existsSync(resolved.full)) return null;
-  const stat = statSync(resolved.full);
-  if (!stat.isFile()) return null;
-  return { stream: createReadStream(resolved.full), size: stat.size, name: path.basename(resolved.full) };
+  if (!resolved?.full.endsWith('.safetensors') || !isFile(resolved.full)) return null;
+  return { path: resolved.full, name: path.basename(resolved.full) };
 }
 
 export function deleteDeployedModel(loraDir, relPath) {

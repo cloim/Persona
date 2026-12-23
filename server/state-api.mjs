@@ -6,6 +6,7 @@ const SECRET_SETTINGS = ['apiKey', 'captionApiKey'];
 const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
 const MAX_FOLDER_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+const MAX_SETTINGS_BYTES = 3 * 1024 * 1024;
 
 const safeSettings = value => Object.fromEntries(Object.entries(value).filter(([key]) => !SECRET_SETTINGS.includes(key)));
 const validImageRef = image => image === null || image === undefined || (
@@ -93,6 +94,7 @@ export function stateApi(db, { thumbCache = null } = {}) {
     const deleted = await db.deleteProject(req.params.id);
     if ((await db.state('current-project')).value === req.params.id) await db.setState('current-project', null);
     await db.pruneImages();
+    if (thumbCache) thumbCache.prune(await db.storedImageHashes());
     if (deleted) await publish({ type: 'project-deleted', id: req.params.id }, source(req));
     res.json({ ok: true, deleted });
   }));
@@ -141,7 +143,7 @@ export function stateApi(db, { thumbCache = null } = {}) {
     if (!FOLDER_ID.test(req.params.id)) return res.status(400).json({ error: '폴더 ID를 확인해 주세요' });
     const deleted = await db.deleteSourceFolder(req.params.id);
     await db.pruneSourceImages();
-    if (thumbCache) thumbCache.prune(await db.sourceImageHashes());
+    if (thumbCache) thumbCache.prune(await db.storedImageHashes());
     if (deleted) await publish({ type: 'source-folder-deleted', id: req.params.id }, source(req));
     res.json({ ok: true, deleted });
   }));
@@ -156,44 +158,43 @@ export function stateApi(db, { thumbCache = null } = {}) {
     } catch (error) { res.status(400).json({ error: error.message }); }
   }));
 
-  router.get('/source-images/:hash/thumb', handle(async (req, res) => {
-    const hash = req.params.hash;
-    if (!IMAGE_HASH.test(hash)) return res.status(404).json({ error: '소스 이미지를 찾을 수 없어요' });
-    const cached = thumbCache?.get(hash);
-    if (cached) {
+  // 목록 화면용 썸네일. 캐시에 없으면 원본을 보내고, 브라우저가 줄인 썸네일을 PUT으로 채운다
+  function thumbRoutes(base, { read, has, missing }) {
+    router.get(`${base}/:hash/thumb`, handle(async (req, res) => {
+      const hash = req.params.hash;
+      if (!IMAGE_HASH.test(hash)) return res.status(404).json({ error: missing });
+      const cached = thumbCache?.get(hash);
+      if (cached) {
+        res.set({
+          'Content-Type': cached.mime,
+          'Cache-Control': 'private, max-age=31536000, immutable',
+          'Content-Length': String(cached.data.length),
+          'X-Thumb-Cache': 'hit',
+        });
+        return res.end(cached.data);
+      }
+      const image = await read(hash);
+      if (!image) return res.status(404).json({ error: missing });
+      const alreadySmall = Math.max(image.width || 0, image.height || 0) <= 360;
       res.set({
-        'Content-Type': cached.mime,
-        'Cache-Control': 'private, max-age=31536000, immutable',
-        'Content-Length': String(cached.data.length),
-        'X-Thumb-Cache': 'hit',
+        'Content-Type': image.mime,
+        'Cache-Control': alreadySmall ? 'private, max-age=31536000, immutable' : 'no-store',
+        'Content-Length': String(image.data.length),
+        'X-Thumb-Cache': alreadySmall ? 'original-small' : 'miss',
       });
-      return res.end(cached.data);
-    }
-    const image = await db.sourceImage(hash);
-    if (!image) return res.status(404).json({ error: '소스 이미지를 찾을 수 없어요' });
-    const alreadySmall = Math.max(image.width || 0, image.height || 0) <= 360;
-    res.set({
-      'Content-Type': image.mime,
-      'Cache-Control': alreadySmall ? 'private, max-age=31536000, immutable' : 'no-store',
-      'Content-Length': String(image.data.length),
-      'X-Thumb-Cache': alreadySmall ? 'original-small' : 'miss',
-    });
-    res.end(image.data);
-  }));
+      res.end(image.data);
+    }));
 
-  router.put('/source-images/:hash/thumb', express.raw({ type: 'application/octet-stream', limit: MAX_THUMB_BYTES }), handle(async (req, res) => {
-    const hash = req.params.hash;
-    if (!IMAGE_HASH.test(hash)) return res.status(400).json({ error: '이미지 해시를 확인해 주세요' });
-    if (!thumbCache) return res.status(503).json({ error: '썸네일 캐시가 비활성화되어 있어요' });
-    const exists = await db.sourceImage(hash);
-    if (!exists) return res.status(404).json({ error: '소스 이미지를 찾을 수 없어요' });
-    try {
-      const saved = thumbCache.put(hash, req.body);
-      res.json(saved);
-    } catch (error) {
-      res.status(400).json({ error: error.message });
-    }
-  }));
+    router.put(`${base}/:hash/thumb`, express.raw({ type: 'application/octet-stream', limit: MAX_THUMB_BYTES }), handle(async (req, res) => {
+      const hash = req.params.hash;
+      if (!IMAGE_HASH.test(hash)) return res.status(400).json({ error: '이미지 해시를 확인해 주세요' });
+      if (!thumbCache) return res.status(503).json({ error: '썸네일 캐시가 비활성화되어 있어요' });
+      if (!await has(hash)) return res.status(404).json({ error: missing });
+      try { res.json(thumbCache.put(hash, req.body)); } catch (error) { res.status(400).json({ error: error.message }); }
+    }));
+  }
+  thumbRoutes('/images', { read: hash => db.image(hash), has: hash => db.hasImage(hash), missing: '이미지를 찾을 수 없어요' });
+  thumbRoutes('/source-images', { read: hash => db.sourceImage(hash), has: hash => db.hasSourceImage(hash), missing: '소스 이미지를 찾을 수 없어요' });
 
   router.get('/source-images/:hash', handle(async (req, res) => {
     const image = await db.sourceImage(req.params.hash);
@@ -210,10 +211,15 @@ export function stateApi(db, { thumbCache = null } = {}) {
     res.json(promoted);
   }));
 
+  router.get('/state/settings', handle(async (req, res) => {
+    res.json(await db.state('settings'));
+  }));
+
   router.put('/state/:key', handle(async (req, res) => {
     const key = req.params.key, value = req.body?.value;
     if (key === 'settings') {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return res.status(400).json({ error: '연결 설정을 확인해 주세요' });
+      if (Buffer.byteLength(JSON.stringify(value)) > MAX_SETTINGS_BYTES) return res.status(400).json({ error: '연결 설정이 너무 커요. 워크플로 JSON은 2MB 이내로 등록해 주세요' });
       const saved = await db.setState(key, safeSettings(value));
       await publish({ type: 'state', key, revision: saved.revision }, source(req));
       return res.json(saved);

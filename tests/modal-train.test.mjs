@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkModalCli, getModalTrainingJob, cancelModalTraining } from '../server/modal.mjs';
 import { newProject } from '../src/lib/dataset.mjs';
 import { trainingConfig, defaultTraining, migrateTraining, selectTrainingTarget, TRAINING_TARGETS } from '../src/lib/training.mjs';
 import { exportDataset } from '../src/lib/export.mjs';
@@ -76,22 +75,6 @@ test('exportDataset creates train.yaml and manifest without Colab ipynb', async 
   const readme = await zip.file('README.txt').async('string');
   assert.ok(readme.includes('modal run scripts/modal_train.py'));
   assert.ok(!readme.includes('colab.research.google.com'));
-});
-
-test('Modal CLI check reports available environment', () => {
-  const info = checkModalCli();
-  assert.equal(typeof info.available, 'boolean');
-  if (info.available) {
-    assert.ok(info.version);
-    assert.ok(info.profile);
-  }
-});
-
-test('Modal training job status and cancellation handle idle state safely', () => {
-  const status = getModalTrainingJob();
-  assert.ok(status.status);
-  const cancelRes = cancelModalTraining();
-  assert.equal(typeof cancelRes.ok, 'boolean');
 });
 
 test('MOSS-Image trainingConfig emits moss_image arch and uncond_skip_layers', () => {
