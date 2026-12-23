@@ -1,4 +1,4 @@
-import { uploadImage, uploadSourceImage, uploadSourceThumb, createThumbBlob, promoteSourceImage, sourceImageUrl } from './images.mjs';
+import { uploadImage, uploadSourceImage, uploadThumb, createThumbBlob, promoteSourceImage, sourceImageUrl } from './images.mjs';
 import { apiBlob } from './api.mjs';
 
 const STANDARD_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
@@ -45,8 +45,10 @@ async function prepareImageBlob(file, maxDim, allowExtraRaster = false, withThum
 
 // 브라우저에서 1280px 이내로 줄인 뒤 서버 DB에 올리고 해시 참조를 돌려준다
 export async function imageFromFile(file) {
-  const prepared = await prepareImageBlob(file, 1280, false);
-  return uploadImage(prepared.blob, prepared);
+  const prepared = await prepareImageBlob(file, 1280, false, true);
+  const stored = await uploadImage(prepared.blob, prepared);
+  if (prepared.thumbBlob) await uploadThumb(stored.hash, prepared.thumbBlob).catch(() => {});
+  return stored;
 }
 
 export async function imageFromData(data) {
@@ -59,7 +61,7 @@ export async function sourceImageFromFile(file) {
   const prepared = await prepareImageBlob(file, 2048, true, true);
   const stored = await uploadSourceImage(prepared.blob, prepared);
   if (prepared.thumbBlob) {
-    await uploadSourceThumb(stored.hash, prepared.thumbBlob).catch(() => {});
+    await uploadThumb(stored.hash, prepared.thumbBlob, 'source-images').catch(() => {});
   }
   return stored;
 }

@@ -47,3 +47,15 @@ export function firstIncompleteStep(status) {
   const step = STEPS.find(item => !status[item.key]?.done);
   return step ? step.path : '/deploy';
 }
+
+// 같은 트리거로 학습하면 결과 파일 이름이 같아져 앞의 LoRA를 덮어쓴다
+export function triggerOwner(projects, trigger, exceptId) {
+  return trigger ? projects.find(p => p.trigger === trigger && p.id !== exceptId) || null : null;
+}
+
+export function uniqueTrigger(projects, base) {
+  if (!triggerOwner(projects, base)) return base;
+  let number = 2;
+  while (triggerOwner(projects, `${base}_${number}`)) number++;
+  return `${base}_${number}`;
+}

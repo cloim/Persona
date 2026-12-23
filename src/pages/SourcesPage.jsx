@@ -6,7 +6,21 @@ import SourceImageEditor from '../components/SourceImageEditor';
 import SendToProjectModal from '../components/SendToProjectModal';
 import SourceThumb from '../components/SourceThumb';
 import { sourceImageFromBlob, sourceImageFromFile, sourceImageFromUrl } from '../lib/storage.mjs';
+import { mapLimit } from '../lib/pool.mjs';
 import { extractImagesFromZip, folderNameFromZip, isZipFile, MAX_FOLDER_ITEMS, newSourceItem } from '../lib/sources.mjs';
+
+const UPLOAD_LIMIT = 3;
+// 여러 장을 함께 올리되 고른 순서를 지킨다. 실패한 항목은 건너뛰고 이유를 모은다
+async function collectItems(list, work, onProgress = () => {}) {
+  const errors = [];
+  let done = 0;
+  const results = await mapLimit(list, UPLOAD_LIMIT, async entry => {
+    try { return await work(entry); } catch (error) { errors.push(error.message); return null; } finally { onProgress(++done); }
+  });
+  return { added: results.filter(Boolean), errors };
+}
+// 올리는 동안 다른 화면이 추가했더라도 폴더 한도를 넘기지 않는다
+const withItems = added => prev => ({ ...prev, items: [...added.slice(0, Math.max(0, MAX_FOLDER_ITEMS - (prev.items?.length || 0))), ...(prev.items || [])] });
 
 const ORIGIN_LABELS = { file: '파일', zip: 'ZIP', clipboard: '클립보드', url: 'URL', edit: '편집' };
 
@@ -68,22 +82,13 @@ function FolderListView({ folders, onCreateFolder, onUpdateFolder, onDeleteFolde
     setZipBusy(true);
     try {
       const { files, skippedByLimit } = await extractImagesFromZip(await file.arrayBuffer(), { maxCount: MAX_FOLDER_ITEMS });
-      const added = [];
-      const errors = [];
-      for (const imgFile of files) {
-        try {
-          const stored = await sourceImageFromFile(imgFile);
-          added.push(newSourceItem(stored, 'zip'));
-        } catch (error) {
-          errors.push(error.message);
-        }
-      }
+      const { added, errors } = await collectItems(files, async file => newSourceItem(await sourceImageFromFile(file), 'zip'));
       if (!added.length) {
         return notify(errors[0] || 'ZIP에서 등록할 이미지를 찾지 못했어요', true);
       }
       const created = await onCreateFolder(folderNameFromZip(file.name));
       if (!created) return;
-      await onUpdateFolder(created.id, prev => ({ ...prev, items: [...added, ...(prev.items || [])] }));
+      if (!await onUpdateFolder(created.id, withItems(added))) return;
       notify(`'${created.name}' 폴더에 ZIP 이미지 ${added.length}장을 등록했어요${skippedByLimit ? ` · 최대 ${MAX_FOLDER_ITEMS}장 제한으로 ${skippedByLimit}장 제외` : ''}${errors.length ? ` · ${errors.length}장 실패` : ''}`, errors.length > 0);
       onOpenFolder(created.id);
     } catch (error) {
@@ -115,10 +120,10 @@ function FolderListView({ folders, onCreateFolder, onUpdateFolder, onDeleteFolde
     if (!trimmed || !renameTarget) return notify('폴더 이름을 입력해 주세요', true);
     setBusy(true);
     try {
-      await onUpdateFolder(renameTarget.id, prev => ({ ...prev, name: trimmed }));
+      const saved = await onUpdateFolder(renameTarget.id, prev => ({ ...prev, name: trimmed }));
       setRenameTarget(null);
       setFolderName('');
-      notify('폴더 이름을 변경했어요');
+      if (saved) notify('폴더 이름을 변경했어요');
     } finally {
       setBusy(false);
     }
@@ -296,19 +301,10 @@ function FolderDetailView({
         return notify(errors[0] || 'PNG, JPG, WebP 이미지 또는 ZIP 파일을 선택해 주세요', true);
       }
 
-      const added = [];
-      for (let i = 0; i < queue.length; i++) {
-        setUploadProgress(`${i + 1}/${queue.length}`);
-        try {
-          const stored = await sourceImageFromFile(queue[i].file);
-          added.push(newSourceItem(stored, queue[i].origin));
-        } catch (error) {
-          errors.push(error.message);
-        }
-      }
-      if (added.length) {
-        await onUpdateFolder(folder.id, prev => ({ ...prev, items: [...added, ...(prev.items || [])] }));
-      }
+      setUploadProgress(`0/${queue.length}`);
+      const { added, errors: failed } = await collectItems(queue, async entry => newSourceItem(await sourceImageFromFile(entry.file), entry.origin), done => setUploadProgress(`${done}/${queue.length}`));
+      errors.push(...failed);
+      if (added.length && !await onUpdateFolder(folder.id, withItems(added))) return;
       if (added.length) {
         notify(
           `${added.length}장의 소스 이미지를 등록했어요${skippedByLimit ? ` · 최대 ${MAX_FOLDER_ITEMS}장 제한으로 ${skippedByLimit}장 제외` : ''}${errors.length ? ` · ${errors.length}건 실패: ${errors[0]}` : ''}`,
@@ -347,8 +343,7 @@ function FolderDetailView({
         setFetchingUrl(true);
         try {
           const stored = await sourceImageFromUrl(text);
-          await onUpdateFolder(folder.id, prev => ({ ...prev, items: [newSourceItem(stored, 'url'), ...(prev.items || [])] }));
-          notify('클립보드 URL에서 소스 이미지를 등록했어요');
+          if (await onUpdateFolder(folder.id, withItems([newSourceItem(stored, 'url')]))) notify('클립보드 URL에서 소스 이미지를 등록했어요');
         } catch (error) {
           notify(error.message, true);
         } finally {
@@ -379,14 +374,12 @@ function FolderDetailView({
         }
       }
       if (added.length) {
-        await onUpdateFolder(folder.id, prev => ({ ...prev, items: [...added, ...(prev.items || [])] }));
-        notify(`클립보드에서 ${added.length}장을 등록했어요`);
+        if (await onUpdateFolder(folder.id, withItems(added))) notify(`클립보드에서 ${added.length}장을 등록했어요`);
       } else {
         const text = await navigator.clipboard.readText?.().catch(() => '');
         if (text && /^https?:\/\/\S+$/i.test(text.trim())) {
           const stored = await sourceImageFromUrl(text.trim());
-          await onUpdateFolder(folder.id, prev => ({ ...prev, items: [newSourceItem(stored, 'url'), ...(prev.items || [])] }));
-          notify('클립보드 URL에서 소스 이미지를 등록했어요');
+          if (await onUpdateFolder(folder.id, withItems([newSourceItem(stored, 'url')]))) notify('클립보드 URL에서 소스 이미지를 등록했어요');
         } else {
           notify('클립보드에 이미지나 이미지 URL이 없어요', true);
         }
@@ -404,20 +397,10 @@ function FolderDetailView({
     const urls = urlText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     if (!urls.length) return notify('이미지 URL을 입력해 주세요', true);
     setFetchingUrl(true);
-    const added = [];
-    const errors = [];
-    for (const url of urls) {
-      try {
-        const stored = await sourceImageFromUrl(url);
-        added.push(newSourceItem(stored, 'url'));
-      } catch (error) {
-        errors.push(error.message);
-      }
-    }
-    if (added.length) {
-      await onUpdateFolder(folder.id, prev => ({ ...prev, items: [...added, ...(prev.items || [])] }));
-    }
+    const { added, errors } = await collectItems(urls, async url => newSourceItem(await sourceImageFromUrl(url), 'url'));
+    const saved = added.length > 0 && await onUpdateFolder(folder.id, withItems(added));
     setFetchingUrl(false);
+    if (added.length && !saved) return;
     if (added.length) {
       setUrlText('');
       setUrlModal(false);
@@ -440,7 +423,7 @@ function FolderDetailView({
 
   async function handleSaveCopy(stored) {
     const copy = newSourceItem(stored, 'edit');
-    await onUpdateFolder(folder.id, prev => ({ ...prev, items: [copy, ...prev.items] }));
+    await onUpdateFolder(folder.id, withItems([copy]));
   }
 
   async function confirmRemoveItems() {
@@ -448,10 +431,10 @@ function FolderDetailView({
     const removeSet = new Set(confirmDeleteItems.map(i => i.id));
     setBusy(true);
     try {
-      await onUpdateFolder(folder.id, prev => ({ ...prev, items: prev.items.filter(i => !removeSet.has(i.id)) }));
+      const saved = await onUpdateFolder(folder.id, prev => ({ ...prev, items: prev.items.filter(i => !removeSet.has(i.id)) }));
       setSelectedIds(prev => prev.filter(id => !removeSet.has(id)));
       setConfirmDeleteItems(null);
-      notify(`${removeSet.size}장의 소스 이미지를 삭제했어요`);
+      if (saved) notify(`${removeSet.size}장의 소스 이미지를 삭제했어요`);
     } finally {
       setBusy(false);
     }
@@ -463,9 +446,9 @@ function FolderDetailView({
     if (!trimmed) return notify('폴더 이름을 입력해 주세요', true);
     setBusy(true);
     try {
-      await onUpdateFolder(folder.id, prev => ({ ...prev, name: trimmed }));
+      const saved = await onUpdateFolder(folder.id, prev => ({ ...prev, name: trimmed }));
       setRenameOpen(false);
-      notify('폴더 이름을 변경했어요');
+      if (saved) notify('폴더 이름을 변경했어요');
     } finally {
       setBusy(false);
     }

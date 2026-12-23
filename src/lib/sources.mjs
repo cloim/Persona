@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { PRESETS } from './dataset.mjs';
 
 export const MAX_FOLDER_ITEMS = 500;
@@ -46,24 +45,22 @@ export function mergeSourceFolder(base, local, server) {
   if (!base) return { ...local, updatedAt: Math.max(local.updatedAt || 0, server.updatedAt || 0) + 1 };
   const name = local.name !== base.name ? local.name : server.name;
   const note = local.note !== base.note ? local.note : server.note;
-  const baseIds = new Set((base.items || []).map(i => i.id));
+  const baseMap = new Map((base.items || []).map(i => [i.id, i]));
   const localMap = new Map((local.items || []).map(i => [i.id, i]));
   const serverMap = new Map((server.items || []).map(i => [i.id, i]));
   const order = [];
   const seen = new Set();
   for (const item of local.items || []) {
     if (seen.has(item.id)) continue;
-    // 서버에서 삭제된 기존 항목은 유지하지 않음 (로컬 수정이 없는 경우)
-    const inBase = baseIds.has(item.id);
-    const inServer = serverMap.has(item.id);
-    const baseItem = (base.items || []).find(i => i.id === item.id);
-    if (inBase && !inServer && sameFolder(baseItem, item)) continue;
-    order.push(item);
+    // 이 화면에서 고치지 않은 항목은 서버 상태를 따른다. 서버에서 고쳤으면 그 값을 쓰고, 지웠으면 함께 지운다
+    const untouched = baseMap.has(item.id) && sameFolder(baseMap.get(item.id), item);
+    if (untouched && !serverMap.has(item.id)) continue;
+    order.push(untouched ? serverMap.get(item.id) : item);
     seen.add(item.id);
   }
   for (const item of server.items || []) {
     if (seen.has(item.id)) continue;
-    if (baseIds.has(item.id) && !localMap.has(item.id)) continue;
+    if (baseMap.has(item.id) && !localMap.has(item.id)) continue;
     order.push(item);
     seen.add(item.id);
   }
@@ -108,6 +105,7 @@ export async function extractImagesFromZip(bytes, { maxCount = MAX_FOLDER_ITEMS 
   if (bytes.byteLength > MAX_SOURCE_ZIP_BYTES) {
     throw new Error('ZIP 파일은 450MB 이내로 선택해 주세요');
   }
+  const { default: JSZip } = await import('jszip');
   let zip;
   try {
     zip = await JSZip.loadAsync(bytes);

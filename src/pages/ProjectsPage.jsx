@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowDownToLine, ChevronDown, FileArchive, FileJson, FolderKanban, Plus, Search, Sprout, Trash2, Upload } from 'lucide-react';
 import { Button, Empty, Modal, Popover } from '../components/ui';
 import { readiness } from '../lib/dataset.mjs';
-import { imageUrl } from '../lib/images.mjs';
+import Thumb from '../components/Thumb';
 
 const FILTERS = [
   { key: 'all', label: '전체' },
@@ -13,9 +13,7 @@ const FILTERS = [
 ];
 
 function previewOf(project) {
-  if (project.reference) return imageUrl(project.reference);
-  const first = project.slots?.find(s => s.image);
-  return first ? imageUrl(first.image) : '';
+  return project.reference || project.slots?.find(s => s.image)?.image || null;
 }
 
 function statusBadgeOf(project, progress) {
@@ -114,7 +112,7 @@ export default function ProjectsPage({ projects, busy, onOpenProject, onCreate, 
         return <article className="resource-card project-card" key={project.id} data-ui-audit-card>
           <button type="button" className="resource-card-main" disabled={busy} onClick={() => onOpenProject(project)}>
             <span className="resource-thumb">
-              {preview ? <img src={preview} alt="" loading="lazy"/> : <span className="resource-initial">{project.name?.trim().slice(0, 1) || 'P'}</span>}
+              {preview ? <Thumb image={preview}/> : <span className="resource-initial">{project.name?.trim().slice(0, 1) || 'P'}</span>}
             </span>
             <div className="resource-body">
               <div className="resource-head">

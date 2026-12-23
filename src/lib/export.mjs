@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import { mapLimit } from './pool.mjs';
 import { readiness, newProject, VALID_GROUPS, VALID_SIZES } from './dataset.mjs';
 import { trainingConfig, TRAINING_MODELS, migrateTraining, defaultTraining, trainingTarget } from './training.mjs';
 import { imageBlob, imageDataUrl } from './images.mjs';
@@ -10,14 +10,15 @@ export function download(blob, name) {
 export async function exportDataset(project) {
   if (!readiness(project).ready) throw new Error('모든 이미지와 캡션을 확인한 뒤 학습 ZIP을 내보내 주세요');
   const config = trainingConfig(project);
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
-  for (const [index, slot] of project.slots.entries()) {
+  await mapLimit(project.slots, 4, async (slot, index) => {
     const ext = slot.image.type.split('/')[1].replace('jpeg', 'jpg');
     const name = `${safeName(project.trigger)}_${String(index + 1).padStart(3, '0')}`;
     if (slot.image.data) zip.file(`dataset/${name}.${ext}`, slot.image.data.split(',')[1], { base64: true });
     else zip.file(`dataset/${name}.${ext}`, await (await imageBlob(slot.image)).arrayBuffer());
     zip.file(`dataset/${name}.txt`, slot.caption.trim() + '\n');
-  }
+  });
   // 참조 이미지는 manifest에 직접 담아 ZIP 하나로 프로젝트를 되살릴 수 있게 한다
   const reference = project.reference && { ...project.reference, data: await imageDataUrl(project.reference) };
   zip.file('train.yaml', JSON.stringify(config, null, 2) + '\n');
@@ -53,7 +54,8 @@ export async function importTrainingPackage(bytes,readImage,{signal,onProgress=(
   const checkAbort=()=>{if(signal?.aborted)throw new DOMException('불러오기를 중단했어요','AbortError');};
   checkAbort();
   if(bytes.byteLength>450*1024*1024)throw Error('학습 ZIP은 450MB 이내로 불러올 수 있어요');
-  const zip=await JSZip.loadAsync(bytes);
+  const {default:JSZip}=await import('jszip');
+  const zip=await JSZip.loadAsync(bytes).catch(()=>{throw Error('올바른 학습 ZIP 파일인지 확인해 주세요');});
   const entries=Object.values(zip.files);let unpacked=0;
   if(entries.length>220)throw Error('학습 ZIP의 파일 수를 확인해 주세요');
   for(const entry of entries){

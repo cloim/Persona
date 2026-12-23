@@ -1,4 +1,5 @@
 import { api } from './api.mjs';
+import { mapLimit } from './pool.mjs';
 
 // 이미지는 서버 DB에 해시로 저장하고 프로젝트에는 해시와 크기 정보만 남긴다
 export function imageUrl(image) {
@@ -6,7 +7,12 @@ export function imageUrl(image) {
   return image.data || `/api/images/${image.hash}`;
 }
 
-export const SOURCE_THUMB_MAX = 360;
+export function imageThumbUrl(image) {
+  if (!image) return '';
+  return image.data || `/api/images/${image.hash}/thumb`;
+}
+
+export const THUMB_MAX = 360;
 const warmedThumbs = new Set();
 
 export function sourceImageUrl(image) {
@@ -46,12 +52,12 @@ export async function uploadSourceImage(blob, { name, width, height }) {
   return { hash: stored.hash, type: stored.type, width: stored.width, height: stored.height, name: stored.name };
 }
 
-export async function uploadSourceThumb(hash, blob) {
+export async function uploadThumb(hash, blob, store = 'images') {
   if (!hash || !blob) return null;
-  return api(`/api/source-images/${encodeURIComponent(hash)}/thumb`, blob, { method: 'PUT' });
+  return api(`/api/${store}/${encodeURIComponent(hash)}/thumb`, blob, { method: 'PUT' });
 }
 
-export async function createThumbBlob(source, maxDim = SOURCE_THUMB_MAX) {
+export async function createThumbBlob(source, maxDim = THUMB_MAX) {
   if (typeof document === 'undefined' || !source) return null;
   const srcW = source.naturalWidth || source.width || 0;
   const srcH = source.naturalHeight || source.height || 0;
@@ -80,16 +86,16 @@ export async function createThumbBlob(source, maxDim = SOURCE_THUMB_MAX) {
 }
 
 // 기존에 등록되어 썸네일 캐시가 없던 이미지는 목록에서 로드된 직후 1회만 서버 캐시를 채운다
-export function warmSourceThumb(hash, imgEl) {
+export function warmThumb(hash, imgEl, store = 'images') {
   if (!hash || !imgEl || warmedThumbs.has(hash)) return;
   const longest = Math.max(imgEl.naturalWidth || 0, imgEl.naturalHeight || 0);
-  if (longest <= SOURCE_THUMB_MAX + 40) {
+  if (longest <= THUMB_MAX + 40) {
     warmedThumbs.add(hash);
     return;
   }
   warmedThumbs.add(hash);
   createThumbBlob(imgEl)
-    .then(blob => (blob ? uploadSourceThumb(hash, blob) : null))
+    .then(blob => (blob ? uploadThumb(hash, blob, store) : null))
     .catch(() => { warmedThumbs.delete(hash); });
 }
 
@@ -111,15 +117,13 @@ export async function externalizeImages(project, upload = uploadImage) {
     const stored = await cache.get(image.data);
     return { ...rest, hash: stored.hash, type: stored.type, width: stored.width, height: stored.height };
   }
-  const slots = [];
-  for (const slot of project.slots) slots.push(slot.image ? { ...slot, image: await convert(slot.image) } : slot);
+  const slots = await mapLimit(project.slots, 4, async slot => slot.image ? { ...slot, image: await convert(slot.image) } : slot);
   return { ...project, reference: await convert(project.reference), slots };
 }
 
 // 백업 파일은 다른 서버에서도 열 수 있도록 이미지 데이터를 직접 담는다
 export async function inlineImages(project, read = imageDataUrl) {
   const convert = async image => image ? { ...image, data: await read(image) } : image;
-  const slots = [];
-  for (const slot of project.slots) slots.push(slot.image ? { ...slot, image: await convert(slot.image) } : slot);
+  const slots = await mapLimit(project.slots, 4, async slot => slot.image ? { ...slot, image: await convert(slot.image) } : slot);
   return { ...project, reference: await convert(project.reference), slots };
 }

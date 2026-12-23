@@ -43,6 +43,10 @@ export async function apiBlob(url, body, options = {}) {
   }
   const blob = await res.blob();
   const rawName = res.headers.get('x-image-name');
-  const name = rawName ? decodeURIComponent(rawName) : 'source-image.png';
+  const name = decodeName(rawName) || 'source-image.png';
   return { blob, type: blob.type || res.headers.get('content-type') || 'image/png', name };
+}
+
+function decodeName(value) {
+  try { return decodeURIComponent(value || ''); } catch { return ''; }
 }

@@ -3,7 +3,8 @@ import { FolderOpen, ImagePlus, Images, LoaderCircle, Plus, TriangleAlert, Uploa
 import { PRESETS, GROUPS, groupInfo, readiness, resizeSlots } from '../lib/dataset.mjs';
 import { Button, SelectControl, Modal, Empty } from '../components/ui';
 import Pose from '../components/Pose';
-import { imageUrl } from '../lib/images.mjs';
+import Thumb from '../components/Thumb';
+import { mapLimit } from '../lib/pool.mjs';
 
 const STATUS_FILTERS = [
   { key: 'all', label: '전체' },
@@ -40,9 +41,9 @@ export default function DatasetPage({ project, updateProject, openShot, register
     let count = 0;
     const errors = [];
     setBusy(true);
-    for (let i = 0; i < Math.min(candidates.length, empty.length); i++) {
-      try { await registerImage(empty[i].id, candidates[i]); count++; } catch (error) { errors.push(error.message); }
-    }
+    await mapLimit(candidates.slice(0, empty.length), 3, async (file, i) => {
+      try { await registerImage(empty[i].id, file, 'upload', project.id); count++; } catch (error) { errors.push(error.message); }
+    });
     setBusy(false);
     if (input.current) input.current.value = '';
     notify(`${count}장을 빈 슬롯 순서대로 등록했어요${candidates.length > empty.length ? ` · 남은 ${candidates.length - empty.length}장은 슬롯이 부족해요` : ''}${errors.length ? ` · ${errors.length}장 확인 필요: ${errors[0]}` : ''}`, errors.length > 0);
@@ -94,7 +95,7 @@ export default function DatasetPage({ project, updateProject, openShot, register
           const g = groupInfo(slot.group);
           return <button type="button" key={slot.id} className={`shot-card${slot.image ? ' has-image' : ''}`} onClick={() => openShot(slot.id, 'image')} aria-label={`${String(index + 1).padStart(2, '0')} ${slot.title}${slot.image ? '' : ', 빈 슬롯'}`}>
             <span className="shot-visual">
-              {slot.image ? <img src={imageUrl(slot.image)} alt="" loading="lazy"/> : <>
+              {slot.image ? <Thumb image={slot.image}/> : <>
                 <Pose group={slot.group} index={Number(slot.id.split('-')[1])} view={slot.view}/>
                 <span className="shot-add"><Plus size={22}/></span>
               </>}
