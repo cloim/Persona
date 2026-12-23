@@ -2903,12 +2903,13 @@ input[type='range']:focus-visible {
   }
 
   .toolbar-end {
+    flex-wrap: wrap;
     width: 100%;
     margin-left: 0;
   }
 
   .toolbar-end .select-control {
-    flex: 1;
+    flex: 1 1 160px;
   }
 
   .breadcrumb-parent,
