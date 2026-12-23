@@ -68,6 +68,8 @@ def train_krea2_remote(
     rank: int = 32,
     lr: float = 0.0005,
     resolution: int = 512,
+    steps: int = 0,
+    checkpoint: str = "",
 ):
     import glob
     import os
@@ -75,6 +77,7 @@ def train_krea2_remote(
     import shutil
     import subprocess
     import sys
+    import time
     import zipfile
     from pathlib import Path
     import torch
@@ -145,11 +148,20 @@ def train_krea2_remote(
     print(f"호환성 패치 완료: {len(patched_files)}건", flush=True)
 
     # 3. 학습 스케줄 계산 (Reddit 표준 레시피)
-    total_steps = num_images * epochs
+    # steps를 지정하면 그대로 쓰고, 없으면 epoch 수로 계산한다
+    total_steps = steps or num_images * epochs
     save_interval = max(1, total_steps // 4)
     lora_output_name = f"{name}_krea2"
 
-    print(f"학습 계획: {epochs} Epochs | 총 {total_steps} Steps (체크포인트 저장: 매 {save_interval} steps)", flush=True)
+    print(f"학습 계획: 약 {total_steps / num_images:.0f} Epochs | 총 {total_steps} Steps (체크포인트 저장: 매 {save_interval} steps)", flush=True)
+
+    # AI Toolkit은 같은 이름의 체크포인트가 있으면 이어서 학습한다. 이미 끝난 결과는 옆으로 옮겨 새 데이터셋으로 처음부터 학습하고,
+    # 중간에 끊긴 학습은 그대로 두어 이어서 진행한다
+    previous = Path("/root/output") / lora_output_name
+    if (previous / f"{previous.name}.safetensors").exists():
+        archived = previous.with_name(f"{previous.name}_prev_{time.strftime('%Y%m%d_%H%M%S')}")
+        previous.rename(archived)
+        print(f"이전 학습 결과를 {archived.name} 폴더에 보관했습니다.", flush=True)
 
     # HF_TOKEN 확인
     hf_token = os.environ.get("HF_TOKEN")
@@ -209,7 +221,7 @@ def train_krea2_remote(
                         }
                     },
                     "model": {
-                        "name_or_path": "krea/Krea-2-Raw",
+                        "name_or_path": checkpoint or "krea/Krea-2-Raw",
                         "arch": "krea2",
                         "quantize": True,
                         "quantize_te": True,
@@ -304,6 +316,9 @@ def main(
     lr: float = 0.0005,
     resolution: int = 512,
     download: bool = True,
+    steps: int = 0,
+    checkpoint: str = "",
+    output_dir: str = "",
 ):
     # 1. 데이터셋 디렉터리 경로 자동 감지 및 검증
     if not dataset_dir:
@@ -333,7 +348,7 @@ def main(
     print(f"  캐릭터 이름: {name}")
     print(f"  트리거 워드: {trigger_word}")
     print(f"  데이터셋 경로: {dataset_path}")
-    print(f"  학습 스펙: {epochs} Epochs | Rank {rank} / Alpha {rank} | lr {lr} | 해상도 {resolution} | EMA 0.98")
+    print(f"  학습 스펙: {f'{steps} Steps' if steps else f'{epochs} Epochs'} | Rank {rank} / Alpha {rank} | lr {lr} | 해상도 {resolution} | EMA 0.98")
 
     # 2. 로컬 데이터셋 패키징
     print(f"로컬 데이터셋 패키징 중...")
@@ -349,23 +364,27 @@ def main(
         rank=rank,
         lr=lr,
         resolution=resolution,
+        steps=steps,
+        checkpoint=checkpoint,
     )
 
     print(f"\n원격 학습이 완료되었습니다! (결과: {result})")
 
     # 4. 로컬/컨테이너 output 디렉터리로 자동 다운로드
+    if not download:
+        print(f"결과는 Modal Volume persona-output의 {name}_krea2 폴더에 있습니다.")
+        return
     out_name = f"{name}_krea2"
     lora_filename = f"{out_name}.safetensors"
     default_lora_dir = "/comfy-data/models/loras" if os.path.exists("/comfy-data/models/loras") else "output"
-    target_dir = Path(os.environ.get("LORA_DIR", default_lora_dir))
+    target_dir = Path(output_dir or os.environ.get("LORA_DIR", default_lora_dir))
     target_dir.mkdir(parents=True, exist_ok=True)
     target_file = target_dir / lora_filename
 
     print(f"\n[로컬 동기화] Modal Volume에서 결과 LoRA 다운로드 시도: {target_file}...", flush=True)
     try:
         r = subprocess.run(
-            ["modal", "volume", "get", "persona-output", f"{out_name}/{lora_filename}", str(target_file)],
-            shell=True if sys.platform == "win32" else False,
+            ["modal", "volume", "get", "--force", "persona-output", f"{out_name}/{lora_filename}", str(target_file)],
             capture_output=True,
             text=True,
             timeout=180
