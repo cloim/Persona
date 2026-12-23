@@ -130,6 +130,7 @@ export default function ProjectDetailPage({
       {activeTab === 'info' && (
         <SetupPage
           project={project}
+          projects={projects}
           updateProject={common.updateProject}
           notify={notify}
           onPickReferenceFromSources={() => onOpenSourcePicker({ mode: 'reference' })}

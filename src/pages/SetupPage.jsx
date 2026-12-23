@@ -5,15 +5,16 @@ import { Button, Field, SelectControl } from '../components/ui';
 import Pose from '../components/Pose';
 import { imageFromFile } from '../lib/storage.mjs';
 import { imageUrl } from '../lib/images.mjs';
-import { TRIGGER_PATTERN } from '../lib/steps.mjs';
+import { TRIGGER_PATTERN, triggerOwner } from '../lib/steps.mjs';
 
-export default function SetupPage({ project, updateProject, notify, onPickReferenceFromSources }) {
+export default function SetupPage({ project, projects = [], updateProject, notify, onPickReferenceFromSources }) {
   const location = useLocation();
   const file = useRef();
   const nameInput = useRef();
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
   const triggerInvalid = !TRIGGER_PATTERN.test(project.trigger);
+  const duplicate = triggerOwner(projects, project.trigger, project.id);
 
   useEffect(() => {
     if (location.state?.focusName) { nameInput.current?.focus(); nameInput.current?.select(); }
@@ -65,7 +66,7 @@ export default function SetupPage({ project, updateProject, notify, onPickRefere
         <Field label="프로젝트 이름">
           <input ref={nameInput} maxLength={60} value={project.name} onChange={e => updateProject({ name: e.target.value })}/>
         </Field>
-        <Field label="트리거 단어" hint={triggerInvalid ? <span className="field-error" role="alert">영문, 숫자, _, -로 2~64자</span> : '영문, 숫자, _, -를 조합한 고유한 단어'}>
+        <Field label="트리거 단어" hint={triggerInvalid ? <span className="field-error" role="alert">영문, 숫자, _, -로 2~64자</span> : duplicate ? <span className="field-error" role="alert">'{duplicate.name}' 프로젝트도 쓰는 단어예요 · 학습하면 결과 파일을 덮어써요</span> : '영문, 숫자, _, -를 조합한 고유한 단어'}>
           <input maxLength={64} aria-invalid={triggerInvalid || undefined} value={project.trigger} onChange={e => updateProject({ trigger: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '') })}/>
         </Field>
         <Field label="이미지 스타일">

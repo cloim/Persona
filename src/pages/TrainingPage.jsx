@@ -5,7 +5,7 @@ import { Button, Empty, Field, Modal, SelectControl } from '../components/ui';
 import { readiness } from '../lib/dataset.mjs';
 import { TRAINING_MODELS, trainingModel, selectTrainingModel, trainingValid } from '../lib/training.mjs';
 import { copyText, safeName } from '../lib/export.mjs';
-import { TRIGGER_PATTERN, trainingPercent } from '../lib/steps.mjs';
+import { TRIGGER_PATTERN, trainingPercent, triggerOwner } from '../lib/steps.mjs';
 
 export default function TrainingPage({
   projects,
@@ -82,6 +82,7 @@ export default function TrainingPage({
   const profile = trainingModel(project.model);
   const t = project.training || {};
   const valid = trainingValid(project);
+  const duplicate = triggerOwner(projects, project.trigger, project.id);
   const isJobForSelected = isRunning && (
     (job.projectId && job.projectId === project.id)
     || (!job.projectId && job.trigger && job.trigger === project.trigger)
@@ -123,10 +124,9 @@ export default function TrainingPage({
   const charaName = safeName(project.trigger || project.name || 'character');
   const isKrea2 = project.model === 'krea2';
   const scriptFile = isKrea2 ? 'scripts/modal_train_krea2.py' : 'scripts/modal_train.py';
-  const epochs = Math.max(1, Math.round((t.steps || 2304) / (progress.filled || 36)));
   const cliCommand = isKrea2
-    ? `modal run ${scriptFile} --name ${charaName} --dataset-dir ./dataset_${charaName} --trigger-word "${project.trigger}" --epochs ${epochs} --rank ${t.rank || 32}`
-    : `modal run ${scriptFile} --dataset-dir ./dataset_${charaName} --trigger "${project.trigger}" --model ${project.model} --steps ${t.steps || 1000} --rank ${t.rank || 8}`;
+    ? `modal run ${scriptFile} --name ${charaName} --dataset-dir ./dataset_${charaName} --trigger-word "${project.trigger}" --steps ${t.steps || 1000} --rank ${t.rank || 8} --lr ${t.learningRate || 0.0001}`
+    : `modal run ${scriptFile} --dataset-dir ./dataset_${charaName} --trigger "${project.trigger}" --model ${project.model} --steps ${t.steps || 1000} --rank ${t.rank || 8} --lr ${t.learningRate || 0.0001}`;
 
   async function copyCliCommand() {
     if (await copyText(cliCommand)) {
@@ -159,6 +159,8 @@ export default function TrainingPage({
           <h2 className="card-title">학습 실행 및 상태</h2>
           {cliInfo?.available && <span className="badge green">Modal 준비됨 ({cliInfo.profile || 'active'})</span>}
         </div>
+        {cliInfo && !cliInfo.available && <p className="field-error" role="alert">Modal CLI를 찾지 못했어요 · 서버를 실행하는 환경에 modal을 설치하고 로그인하면 학습할 수 있어요</p>}
+        {!isRunning && duplicate && <p className="field-error" role="alert">'{duplicate.name}' 프로젝트와 트리거 단어가 같아요 · 학습하면 결과 파일을 덮어써요</p>}
 
         {isRunning && <div className="run-state">
           <p className="run-status">

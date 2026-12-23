@@ -18,11 +18,11 @@ function formatSize(bytes) {
 
 function previewUrlOf(model) {
   if (model.previewPath) return `/api/models/preview?path=${encodeURIComponent(model.previewPath)}`;
-  if (model.projectReferenceHash) return `/api/images/${model.projectReferenceHash}`;
+  if (model.projectReferenceHash) return `/api/images/${model.projectReferenceHash}/thumb`;
   return '';
 }
 
-export default function ModelsPage({ projects, settings, updateProjectById, notify }) {
+export default function ModelsPage({ projects, settings, updateProjectById, onModelsChanged, notify }) {
   const [models, setModels] = useState([]);
   const [loading, setLoading] = useState(true);
   const [rescanning, setRescanning] = useState(false);
@@ -109,6 +109,12 @@ export default function ModelsPage({ projects, settings, updateProjectById, noti
     setDeleting(true);
     try {
       await api('/api/models', { path: deleteTarget.path }, { method: 'DELETE' });
+      // 프로젝트에 남은 학습 완료 표시도 함께 지운다. 같은 이름의 다른 파일이 있으면 유지한다
+      const linked = projects.filter(p => p.lora?.file === deleteTarget.name);
+      if (linked.length && !models.some(m => m.name === deleteTarget.name && m.id !== deleteTarget.id)) {
+        await onModelsChanged?.();
+        for (const item of linked) await updateProjectById(item.id, { lora: null });
+      }
       if (detailModel?.id === deleteTarget.id) setDetailModel(null);
       setDeleteTarget(null);
       await loadModels(true);

@@ -124,7 +124,7 @@ export default function GenerationSettings({ settings, updateSettings, notify })
         )}
         <ol className="simple-list">
           <li>위 <strong>자체 디바이스 로그인 시작</strong>을 눌러 코드 입력 후 로그인</li>
-          <li>또는 터미널에서 <code>docker exec -it persona-app codex login --device-auth</code></li>
+          <li>또는 터미널에서 <code>docker exec -it comfymui-persona codex login --device-auth</code></li>
           <li>로그인 세션은 컨테이너 전용 격리 볼륨에 보관돼요</li>
         </ol>
         <div className="notice">

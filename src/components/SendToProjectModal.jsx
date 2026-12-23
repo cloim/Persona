@@ -3,7 +3,7 @@ import { FolderPlus, Layers } from 'lucide-react';
 import { Button, Field, Modal, SelectControl } from './ui';
 import { PRESETS } from '../lib/dataset.mjs';
 import { bestPresetSize, triggerFromFolderName } from '../lib/sources.mjs';
-import { TRIGGER_PATTERN } from '../lib/steps.mjs';
+import { TRIGGER_PATTERN, triggerOwner, uniqueTrigger } from '../lib/steps.mjs';
 import SourceThumb from './SourceThumb';
 
 export default function SendToProjectModal({
@@ -15,7 +15,7 @@ export default function SendToProjectModal({
   onCreateProjectWithSources,
   onAddSourcesToProject,
 }) {
-  const [mode, setMode] = useState(projects.length ? 'new' : 'new');
+  const [mode, setMode] = useState('new');
   const [name, setName] = useState('');
   const [trigger, setTrigger] = useState('');
   const [style, setStyle] = useState('illustration');
@@ -25,18 +25,20 @@ export default function SendToProjectModal({
   const [assignMode, setAssignMode] = useState('slots');
   const [busy, setBusy] = useState(false);
 
+  // 열릴 때만 초기화한다. 자동 저장으로 프로젝트 목록이 바뀌어도 입력하던 값을 유지한다
   useEffect(() => {
     if (!isOpen) return;
     setName(folder?.name || '새 캐릭터');
-    setTrigger(triggerFromFolderName(folder?.name || 'character'));
+    setTrigger(uniqueTrigger(projects, triggerFromFolderName(folder?.name || 'character')));
     setSize(bestPresetSize(items.length));
     setSetReference(true);
     setTargetProjectId(projects[0]?.id || '');
     setAssignMode('slots');
     setMode('new');
-  }, [isOpen, folder?.id, folder?.name, items.length, projects]);
+  }, [isOpen]);
 
   const triggerInvalid = !TRIGGER_PATTERN.test(trigger);
+  const duplicate = triggerOwner(projects, trigger);
   const targetProject = projects.find(p => p.id === targetProjectId);
   const emptySlotCount = targetProject ? targetProject.slots.filter(s => !s.image).length : 0;
 
@@ -113,7 +115,7 @@ export default function SendToProjectModal({
           <Field label="프로젝트 이름">
             <input maxLength={60} value={name} onChange={e => setName(e.target.value)}/>
           </Field>
-          <Field label="트리거 단어" hint={triggerInvalid ? <span className="field-error" role="alert">영문, 숫자, _, -로 2~64자</span> : undefined}>
+          <Field label="트리거 단어" hint={triggerInvalid ? <span className="field-error" role="alert">영문, 숫자, _, -로 2~64자</span> : duplicate ? <span className="field-error" role="alert">'{duplicate.name}' 프로젝트가 쓰는 단어예요</span> : undefined}>
             <input maxLength={64} aria-invalid={triggerInvalid || undefined} value={trigger} onChange={e => setTrigger(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''))}/>
           </Field>
         </div>
