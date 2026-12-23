@@ -1,23 +1,44 @@
-const CACHE = 'persona-shell-v2';
+// 빌드할 때 vite.config가 버전과 앱 파일 목록을 채운다. 개발 서버에서는 등록하지 않는다
+const VERSION = '__BUILD_ID__';
+const PRECACHE = [/* __PRECACHE__ */];
+const CACHE = `persona-shell-${VERSION}`;
+
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    const shell = await fetch('/', { cache: 'reload' });
-    const html = await shell.clone().text();
-    const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^\"]+)"/g)].map(match => match[1]);
-    await cache.put('/', shell);
-    await cache.addAll(['/icon.svg','/manifest.webmanifest', ...assets]);
+    await cache.addAll(['/', '/icon.svg', '/manifest.webmanifest', ...PRECACHE].map(url => new Request(url, { cache: 'reload' })));
     await self.skipWaiting();
   })());
 });
-self.addEventListener('activate', event => { event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
+
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const names = await caches.keys();
+    await Promise.all(names.filter(name => name.startsWith('persona-shell-') && name !== CACHE).map(name => caches.delete(name)));
+    await self.clients.claim();
+  })());
+});
+
 self.addEventListener('fetch', event => {
-  const url = new URL(event.request.url);
-  if (event.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
-  event.respondWith(fetch(event.request).then(response => {
-    if (response.ok && (event.request.mode === 'navigate' || url.pathname.startsWith('/assets/') || ['/', '/icon.svg','/manifest.webmanifest'].includes(url.pathname))) {
-      const copy = response.clone(); caches.open(CACHE).then(c => c.put(event.request, copy));
-    }
-    return response;
-  }).catch(async () => (await caches.match(event.request)) || (event.request.mode === 'navigate' ? await caches.match('/') : Response.error())));
+  const { request } = event;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  // 화면 주소는 항상 최신 HTML을 받고, 서버에 닿지 못할 때만 저장한 셸을 연다
+  if (request.mode === 'navigate') {
+    event.respondWith(fetch(request).catch(async () => (await caches.match('/', { cacheName: CACHE })) || Response.error()));
+    return;
+  }
+  // 이름에 내용 해시가 있는 파일은 바뀌지 않으므로 저장한 것을 먼저 쓴다
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (response.ok) event.waitUntil(cache.put(request, response.clone()));
+      return response;
+    })());
+    return;
+  }
+  event.respondWith(fetch(request).catch(async () => (await caches.match(request, { cacheName: CACHE })) || Response.error()));
 });

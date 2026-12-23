@@ -9,3 +9,6 @@ docs
 tests
 .env
 data
+.env.*
+.orca
+*.log

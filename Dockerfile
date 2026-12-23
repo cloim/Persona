@@ -6,11 +6,14 @@ FROM node:22-slim AS builder
 
 WORKDIR /app
 
-COPY package.json package-lock.json vite.config.js index.html ./
+# 화면 코드만 바뀌면 의존성 설치 단계를 다시 실행하지 않는다
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY vite.config.js index.html ./
 COPY public ./public
 COPY src ./src
-
-RUN npm ci && npm run build
+RUN npm run build
 
 # --- Stage 2: Production Runtime ---
 FROM node:22-slim AS runner
