@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, FolderOpen, Images } from 'lucide-react';
 import { Button, Empty, Modal, SelectControl } from './ui';
@@ -18,14 +18,12 @@ export default function SourcePickerModal({
   const [selectedIds, setSelectedIds] = useState([]);
   const [busy, setBusy] = useState(false);
 
-  const nonEmptyFolders = useMemo(() => folders.filter(f => (f.items || []).length > 0), [folders]);
-
+  // 열릴 때만 초기화한다. 다른 화면에서 폴더가 바뀌어도 고르던 선택을 유지한다
   useEffect(() => {
     if (!isOpen) return;
     setSelectedIds([]);
-    const initial = nonEmptyFolders[0]?.id || folders[0]?.id || '';
-    setFolderId(initial);
-  }, [isOpen, nonEmptyFolders, folders]);
+    setFolderId((folders.find(f => f.items?.length) || folders[0])?.id || '');
+  }, [isOpen]);
 
   const currentFolder = folders.find(f => f.id === folderId) || folders[0] || null;
   const items = currentFolder?.items || [];

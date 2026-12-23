@@ -52,7 +52,7 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
     if (!file) return;
     setUploading(true);
     try {
-      await registerImage(id, file);
+      await registerImage(id, file, 'upload', currentProjectId);
       notify('이미지와 캡션 초안을 등록했어요');
     } catch (error) {
       notify(error.message, true);
@@ -71,13 +71,23 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
       const job = await api('/api/generate', { settings, prompt, referenceHash: project.reference?.hash });
       jobId = job.id;
       setGeneration({ slotId: id, message: '이미지 생성 중', jobId });
+      let misses = 0;
       while (true) {
         await new Promise(resolve => setTimeout(resolve, 1400));
-        const result = await api(`/api/jobs/${jobId}`);
+        let result;
+        try {
+          result = await api(`/api/jobs/${jobId}`);
+          misses = 0;
+        } catch (error) {
+          // 연결이 잠깐 끊겨도 진행 중인 생성을 버리지 않는다. 서버가 작업을 모른다고 답하면 바로 끝낸다
+          if (error.status || ++misses > 10) throw error;
+          setGeneration({ slotId: id, message: '서버 연결을 다시 확인하고 있어요', jobId });
+          continue;
+        }
         if (result.status === 'complete') {
           const image = await imageFromData(result.image);
-          if (projectRef.current.id !== currentProjectId) throw new Error('프로젝트가 변경됐어요. 원래 프로젝트에서 생성 결과를 확인해 주세요');
-          await registerImage(id, image, settings.provider);
+          await registerImage(id, image, settings.provider, currentProjectId);
+          if (projectRef.current?.id !== currentProjectId) { notify(`'${project.name}' 프로젝트에 생성한 이미지를 등록했어요`); break; }
           notify('이미지를 생성했어요. 캐릭터 일관성과 캡션을 확인해 주세요');
           openShot(id, 'caption');
           break;
@@ -111,7 +121,7 @@ export default function ShotEditor({ id, tab: requestedTab, openShot, project, u
       canvas.height = rect.size;
       canvas.getContext('2d').drawImage(img, rect.x, rect.y, rect.size, rect.size, 0, 0, rect.size, rect.size);
       const image = await imageFromData(canvas.toDataURL('image/png'));
-      await registerImage(id, image, 'crop');
+      await registerImage(id, image, 'crop', currentProjectId);
       setCropArea(null);
       notify(`선택한 영역을 ${rect.size} × ${rect.size} (1:1)로 잘랐어요. 원본은 교체 전에 내려받아 보관할 수 있어요`);
     } catch {

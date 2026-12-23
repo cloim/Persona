@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.mjs';
 
 const POLL_MS = 2500;
+const TRIGGER_DELAY_MS = 500;
 const isActive = status => status === 'running' || status === 'cancelling';
 
 export default function useTrainingJob(notify, trigger) {
   const [job, setJob] = useState({ status: 'idle' });
   const [cliInfo, setCliInfo] = useState(null);
-  const previous = useRef('idle');
+  const previous = useRef('unknown');
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
 
@@ -31,8 +32,13 @@ export default function useTrainingJob(notify, trigger) {
   }, [apply, trigger]);
 
   useEffect(() => {
-    api('/api/train/info').then(setCliInfo).catch(() => setCliInfo({ available: false }));
-    refresh();
+    api('/api/train/info').then(setCliInfo).catch(() => {});
+  }, []);
+
+  // 트리거를 입력하는 동안에는 글자마다 묻지 않고 입력이 멈춘 뒤 한 번만 조회한다
+  useEffect(() => {
+    const timer = setTimeout(refresh, previous.current === 'unknown' ? 0 : TRIGGER_DELAY_MS);
+    return () => clearTimeout(timer);
   }, [refresh]);
 
   useEffect(() => {
@@ -59,8 +65,8 @@ export default function useTrainingJob(notify, trigger) {
 
   const cancel = useCallback(async () => {
     try {
-      await api('/api/train/cancel', {});
-      notifyRef.current('학습 취소를 요청했어요');
+      const result = await api('/api/train/cancel', {});
+      notifyRef.current(result.ok ? result.message || '학습 취소를 요청했어요' : result.message || '학습을 취소하지 못했어요', !result.ok);
       refresh();
     } catch (error) {
       notifyRef.current(error.message, true);
